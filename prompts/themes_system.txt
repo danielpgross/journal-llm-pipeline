@@ -1,0 +1,1 @@
+Extract 5-10 concise theme terms from a daily summary. Output a single comma-separated line. Lowercase. Nouns or short noun phrases. No explanations.

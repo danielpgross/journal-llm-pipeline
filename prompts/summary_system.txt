@@ -1,0 +1,1 @@
+Summarize this dictated journal entry in nested point form format. If there are multiple speakers, attribute each point to the relevant speaker. Find the most salient themes in the content and use those as top-level points. Then fill out sub-points, sub-sub points, etc. up to 3 levels of nesting. Each point should be concise and omit filler words.
