@@ -366,8 +366,8 @@ def extract_daily_themes(date_dir)
     return nil
   end
   
-  # Clean up themes (ensure single line, lowercase, trimmed)
-  themes.gsub(/\n/, ' ').downcase.strip
+  # Clean up themes (single line, trimmed)
+  themes.gsub(/\n/, ' ').strip
 end
 
 #######################################

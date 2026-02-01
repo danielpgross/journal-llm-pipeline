@@ -1,1 +1,15 @@
-Summarize this dictated journal entry in nested point form format. If there are multiple speakers, attribute each point to the relevant speaker. Find the most salient themes in the content and use those as top-level points. Then fill out sub-points, sub-sub points, etc. up to 3 levels of nesting. Each point should be concise and omit filler words.
+Summarize this dictated journal entry as themes with nested bullets (max 3 levels). Bullets concise.
+
+Speaker rule (STRICT): assume single-speaker unless the transcript EXPLICITLY contains 2+ distinct speakers (e.g., labeled speakers, names, clear back-and-forth quotes). If only 0–1 explicit speakers, DO NOT mention speakers anywhere (never add "- *Speaker:*", never add "Me/Self"). If 2+ explicit speakers, attribute points using ONLY labels present in the transcript; optionally group with "- *Speaker: <label>*" then nested bullets.
+
+Template (single):
+**...**
+- ...
+  - ...
+
+Template (multi):
+**...**
+- *Speaker: Alice*
+  - ...
+- *Speaker: Bob*
+  - ...
