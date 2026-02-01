@@ -7,6 +7,7 @@ require 'json'
 require 'net/http'
 require 'uri'
 require 'fileutils'
+require 'optparse'
 
 #######################################
 # CONFIGURATION
@@ -71,6 +72,57 @@ def init_directories
     FileUtils.mkdir_p(dir)
   end
   FileUtils.mkdir_p(ICLOUD_OUTPUT_DIR)
+end
+
+#######################################
+# CLI OPTIONS
+#######################################
+
+def normalize_date_arg(date_arg)
+  return Time.now.strftime('%Y-%m-%d') if date_arg == 'today'
+  return date_arg if date_arg.match?(/\A\d{4}-\d{2}-\d{2}\z/)
+
+  raise OptionParser::InvalidArgument, "Invalid date: #{date_arg.inspect} (expected YYYY-MM-DD or 'today')"
+end
+
+def parse_cli_options(argv)
+  options = {
+    regenerate_date: nil,
+    regenerate_only: false
+  }
+
+  parser = OptionParser.new do |opts|
+    opts.banner = 'Usage: ruby pipeline.rb [options]'
+
+    opts.on(
+      '--regenerate-summary DATE',
+      "Force regenerate summary + themes + index for DATE (YYYY-MM-DD or 'today')"
+    ) do |date_arg|
+      options[:regenerate_date] = normalize_date_arg(date_arg)
+    end
+
+    opts.on(
+      '--regenerate-only',
+      'Only run regeneration (skip copying/processing new recordings)'
+    ) do
+      options[:regenerate_only] = true
+    end
+
+    opts.on('-h', '--help', 'Show help') do
+      puts opts
+      exit 0
+    end
+  end
+
+  begin
+    parser.parse!(argv)
+  rescue OptionParser::ParseError => e
+    warn e.message
+    warn parser
+    exit 1
+  end
+
+  options
 end
 
 #######################################
@@ -341,6 +393,27 @@ def update_index(date_str, themes)
   log("Index updated for #{date_str}")
 end
 
+def regenerate_summary_and_index_for_date(date_str)
+  date_dir = File.join(ICLOUD_OUTPUT_DIR, date_str)
+
+  unless Dir.exist?(date_dir)
+    log_error("Date directory not found: #{date_dir}")
+    return false
+  end
+
+  ok = generate_daily_summary(date_dir)
+  return false unless ok
+
+  themes = extract_daily_themes(date_dir)
+  if themes && !themes.empty?
+    update_index(date_str, themes)
+  else
+    log("No themes extracted for #{date_str}, index not updated")
+  end
+
+  true
+end
+
 #######################################
 # MAIN PIPELINE
 #######################################
@@ -460,6 +533,8 @@ def process_recordings
 end
 
 def main
+  options = parse_cli_options(ARGV)
+
   init_directories
   
   log('==========================================')
@@ -469,8 +544,16 @@ def main
   setup_signal_handlers
   acquire_lock
 
-  ok = copy_new_recordings
-  ok &&= process_recordings
+  ok =
+    if options[:regenerate_date] && options[:regenerate_only]
+      regenerate_summary_and_index_for_date(options[:regenerate_date])
+    else
+      run_ok = copy_new_recordings
+      run_ok &&= process_recordings
+      run_ok &&= regenerate_summary_and_index_for_date(options[:regenerate_date]) if options[:regenerate_date]
+      run_ok
+    end
+
   exit_code = ok ? 0 : 1
   
   release_lock
