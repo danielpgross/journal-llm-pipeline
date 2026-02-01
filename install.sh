@@ -10,17 +10,41 @@ PLIST_NAME="com.voicenotes.llm.pipeline.plist"
 echo "=== Voice Notes Pipeline Installer ==="
 echo
 
-# 1. Sign app bundle
-echo "1. Signing app bundle..."
+# 1. Build + sign app bundle (Zig Mach-O launcher)
+echo "1. Building + signing app bundle..."
 if ! command -v codesign >/dev/null 2>&1; then
     echo "   ERROR: codesign not found (expected on macOS)"
     exit 1
 fi
 
+if ! command -v zig >/dev/null 2>&1; then
+    echo "   ERROR: zig not found (install Zig to build the launcher)"
+    exit 1
+fi
+
+if [[ ! -x "${HOME}/.rubies/ruby-current/bin/ruby" ]]; then
+    echo "   ERROR: expected ruby at ${HOME}/.rubies/ruby-current/bin/ruby (symlink to current ruby)"
+    exit 1
+fi
+
+# Build into a temporary staging directory so we don't modify the repo's app bundle.
+BUILD_ROOT="$(mktemp -d)"
+trap 'rm -rf "$BUILD_ROOT"' EXIT
+
+APP_BUILD_PATH="${BUILD_ROOT}/${APP_NAME}"
+cp -R "${SCRIPT_DIR}/${APP_NAME}" "${APP_BUILD_PATH}"
+
+# Compile the Zig launcher into the app bundle executable path.
+LAUNCHER_OUT="${APP_BUILD_PATH}/Contents/MacOS/VoiceNotesPipeline"
+zig build-exe "${SCRIPT_DIR}/zig/voicenotes_launcher.zig" \
+    -O ReleaseSafe \
+    -femit-bin="${LAUNCHER_OUT}"
+chmod +x "${LAUNCHER_OUT}"
+
 # Ad-hoc sign (-) so the bundle has a stable code signature for TCC.
 # --deep is used since the bundle contains scripts/binaries.
-codesign --force --deep --sign - --timestamp=none "${SCRIPT_DIR}/${APP_NAME}"
-codesign --verify --deep --strict "${SCRIPT_DIR}/${APP_NAME}"
+codesign --force --deep --sign - --timestamp=none "${APP_BUILD_PATH}"
+codesign --verify --deep --strict "${APP_BUILD_PATH}"
 echo "   Done."
 
 # 2. Copy app bundle to ${HOME}/Library/Application Support
@@ -29,19 +53,13 @@ if [[ -d "${HOME}/Library/Application Support/${APP_NAME}" ]]; then
     echo "   Removing existing installation..."
     rm -rf "${HOME}/Library/Application Support/${APP_NAME}"
 fi
-cp -R "${SCRIPT_DIR}/${APP_NAME}" "${HOME}/Library/Application Support/"
+cp -R "${APP_BUILD_PATH}" "${HOME}/Library/Application Support/"
 echo "   Done."
 
 # 3. Install LaunchAgent
 echo "3. Installing LaunchAgent..."
 LAUNCH_AGENTS_DIR="${HOME}/Library/LaunchAgents"
 mkdir -p "$LAUNCH_AGENTS_DIR"
-
-# Unload existing agent if present
-if launchctl list | grep -q "com.voicenotes.llm.pipeline"; then
-    echo "   Unloading existing agent..."
-    launchctl unload "${LAUNCH_AGENTS_DIR}/${PLIST_NAME}" 2>/dev/null || true
-fi
 
 cp "${SCRIPT_DIR}/${PLIST_NAME}" "${LAUNCH_AGENTS_DIR}/"
 echo "   Done."
@@ -50,8 +68,8 @@ echo "   Done."
 echo "4. Creating workspace directories..."
 WORKSPACE="${HOME}/Library/Application Support/VoiceNotesPipeline"
 mkdir -p "${WORKSPACE}/inbox"
-mkdir -p "${WORKSPACE}/output/state"
-mkdir -p "${WORKSPACE}/output/logs"
+mkdir -p "${WORKSPACE}/state"
+mkdir -p "${WORKSPACE}/logs"
 mkdir -p "${WORKSPACE}/tmp"
 
 # 4b. Link pipeline source (so the app can find pipeline.rb)
@@ -106,7 +124,7 @@ echo "3. Ensure LM Studio is running with the Qwen model loaded"
 echo "   API endpoint: http://localhost:1234/v1/chat/completions"
 echo
 echo "4. Load the LaunchAgent to enable scheduled runs:"
-echo "   launchctl load ~/Library/LaunchAgents/${PLIST_NAME}"
+echo "   launchctl bootstrap \"gui/$(id -u)\" \"$HOME/Library/LaunchAgents/${PLIST_NAME}\""
 echo
 echo "5. To test manually:"
 echo "   ${HOME}/Library/Application Support/VoiceNotesPipeline.app/Contents/MacOS/VoiceNotesPipeline"

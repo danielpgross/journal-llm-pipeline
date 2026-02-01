@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 # Voice Notes Pipeline - Automated transcription, summarization & theme extraction
-# Ruby owns all business logic; Zsh handles protected I/O
+# Ruby owns all logic, including protected-path I/O (when launched from the signed app).
 
 require 'json'
 require 'net/http'
@@ -12,16 +12,20 @@ require 'fileutils'
 # CONFIGURATION
 #######################################
 
+# Protected locations (require TCC permissions)
+VOICE_MEMOS_DIR = File.expand_path('~/Library/Group Containers/group.com.apple.VoiceMemos.shared/Recordings')
+ICLOUD_OUTPUT_DIR = File.expand_path('~/Library/Mobile Documents/com~apple~CloudDocs/VoiceNotes')
+
+# Local unprivileged workspace (logs/state/tmp/inbox)
 WORKSPACE_DIR = File.expand_path('~/Library/Application Support/VoiceNotesPipeline')
 INBOX_DIR     = File.join(WORKSPACE_DIR, 'inbox')
-OUTPUT_DIR    = File.join(WORKSPACE_DIR, 'output')
 TMP_DIR       = File.join(WORKSPACE_DIR, 'tmp')
-STATE_DIR     = File.join(OUTPUT_DIR, 'state')
-LOGS_DIR      = File.join(OUTPUT_DIR, 'logs')
+STATE_DIR     = File.join(WORKSPACE_DIR, 'state')
+LOGS_DIR      = File.join(WORKSPACE_DIR, 'logs')
 LOCKFILE      = File.join(STATE_DIR, 'lockfile')
 PIPELINE_LOG  = File.join(LOGS_DIR, 'pipeline.log')
 ERRORS_LOG    = File.join(LOGS_DIR, 'errors.log')
-INDEX_FILE    = File.join(OUTPUT_DIR, 'index.md')
+INDEX_FILE    = File.join(ICLOUD_OUTPUT_DIR, 'index.md')
 
 # Script directory (for prompts)
 SCRIPT_DIR = File.dirname(File.realpath(__FILE__))
@@ -63,9 +67,10 @@ end
 #######################################
 
 def init_directories
-  [WORKSPACE_DIR, INBOX_DIR, OUTPUT_DIR, TMP_DIR, STATE_DIR, LOGS_DIR].each do |dir|
+  [WORKSPACE_DIR, INBOX_DIR, TMP_DIR, STATE_DIR, LOGS_DIR].each do |dir|
     FileUtils.mkdir_p(dir)
   end
+  FileUtils.mkdir_p(ICLOUD_OUTPUT_DIR)
 end
 
 #######################################
@@ -340,6 +345,50 @@ end
 # MAIN PIPELINE
 #######################################
 
+def copy_new_recordings
+  log('Copying new recordings from Voice Memos to inbox...')
+
+  unless Dir.exist?(VOICE_MEMOS_DIR)
+    log_error("Voice Memos directory not found: #{VOICE_MEMOS_DIR}")
+    return false
+  end
+
+  unless File.readable?(VOICE_MEMOS_DIR)
+    log_error('No permission to read Voice Memos directory')
+    log_error('Grant Full Disk Access to VoiceNotesPipeline.app')
+    return false
+  end
+
+  count = 0
+  Dir.glob(File.join(VOICE_MEMOS_DIR, '*.m4a')).each do |memo|
+    next unless File.file?(memo)
+
+    basename = File.basename(memo)
+    dest = File.join(INBOX_DIR, basename)
+
+    date_str = extract_date_from_filename(basename)
+    uuid = extract_uuid_from_filename(basename)
+
+    # If we can't parse identifiers, skip copying (still log in helpers)
+    next if date_str.nil? || uuid.nil?
+
+    date_dir = File.join(ICLOUD_OUTPUT_DIR, date_str)
+
+    # Skip if already fully processed in iCloud output
+    next if processed?(date_dir, uuid)
+
+    # Skip if already staged
+    next if File.exist?(dest)
+
+    FileUtils.cp(memo, dest)
+    count += 1
+    log("Copied: #{basename}")
+  end
+
+  log("Copied #{count} new recording(s) to inbox")
+  true
+end
+
 def process_recordings
   touched_dates = []
   
@@ -363,7 +412,7 @@ def process_recordings
     
     next if date_str.nil? || uuid.nil?
     
-    date_dir = File.join(OUTPUT_DIR, date_str)
+    date_dir = File.join(ICLOUD_OUTPUT_DIR, date_str)
     recording_dir = File.join(date_dir, 'recordings', uuid)
     
     # Check if already fully processed
@@ -395,7 +444,7 @@ def process_recordings
   
   # Generate summaries and themes for touched dates
   touched_dates.each do |date_str|
-    date_dir = File.join(OUTPUT_DIR, date_str)
+    date_dir = File.join(ICLOUD_OUTPUT_DIR, date_str)
     
     # Generate summary
     next unless generate_daily_summary(date_dir)
@@ -419,8 +468,10 @@ def main
   
   setup_signal_handlers
   acquire_lock
-  
-  exit_code = process_recordings ? 0 : 1
+
+  ok = copy_new_recordings
+  ok &&= process_recordings
+  exit_code = ok ? 0 : 1
   
   release_lock
   
