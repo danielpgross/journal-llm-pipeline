@@ -7,7 +7,7 @@
     
     <key>ProgramArguments</key>
     <array>
-        <string>/Users/dgross/Library/Application Support/VoiceNotesPipeline.app/Contents/MacOS/VoiceNotesPipeline</string>
+        <string>__HOME__/Library/Application Support/VoiceNotesPipeline.app/Contents/MacOS/VoiceNotesPipeline</string>
     </array>
     
     <!-- Run every 2 hours between 08:00 and 00:00 inclusive (local time). -->
@@ -71,10 +71,10 @@
     
     <!-- Logging -->
     <key>StandardOutPath</key>
-    <string>/tmp/voicenotes-pipeline.stdout.log</string>
+    <string>__HOME__/Library/Application Support/VoiceNotesPipeline/logs/launchd.stdout.log</string>
     
     <key>StandardErrorPath</key>
-    <string>/tmp/voicenotes-pipeline.stderr.log</string>
+    <string>__HOME__/Library/Application Support/VoiceNotesPipeline/logs/launchd.stderr.log</string>
     
     <!-- Run at load for testing -->
     <key>RunAtLoad</key>

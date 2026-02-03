@@ -61,7 +61,10 @@ echo "3. Installing LaunchAgent..."
 LAUNCH_AGENTS_DIR="${HOME}/Library/LaunchAgents"
 mkdir -p "$LAUNCH_AGENTS_DIR"
 
-cp "${SCRIPT_DIR}/${PLIST_NAME}" "${LAUNCH_AGENTS_DIR}/"
+# launchd plists do NOT expand $HOME or ~ in paths. Treat the repo plist as a
+# template and materialize an expanded plist into ~/Library/LaunchAgents/.
+perl -pe 's#__HOME__#'"${HOME}"'#g' \
+  "${SCRIPT_DIR}/${PLIST_NAME}" > "${LAUNCH_AGENTS_DIR}/${PLIST_NAME}"
 echo "   Done."
 
 # 4. Create workspace directories
