@@ -218,10 +218,10 @@ def transcribe_recording(input_file, output_dir)
   
   # Convert m4a to 16kHz mono wav
   ffmpeg_cmd = <<~CMD
-    #{FFMPEG} -y -i "#{input_file}" -ar 16000 -ac 1 -c:a pcm_s16le "#{temp_wav}" 2>>"#{ERRORS_LOG}"
+    #{FFMPEG} -y -i "#{input_file}" -ar 16000 -ac 1 -c:a pcm_s16le "#{temp_wav}"
   CMD
   
-  unless system(ffmpeg_cmd, out: File::NULL)
+  unless system(ffmpeg_cmd, out: File::NULL, err: [ERRORS_LOG, 'a'])
     log_error("Failed to convert audio: #{File.basename(input_file)}")
     return false
   end
@@ -234,10 +234,10 @@ def transcribe_recording(input_file, output_dir)
       -l en \
       -nt \
       -otxt \
-      -of "#{transcript_base}" 2>>"#{ERRORS_LOG}"
+      -of "#{transcript_base}"
   CMD
   
-  unless system(whisper_cmd, out: File::NULL)
+  unless system(whisper_cmd, out: File::NULL, err: [ERRORS_LOG, 'a'])
     log_error("Transcription failed: #{File.basename(input_file)}")
     FileUtils.rm_f(temp_wav)
     return false
@@ -256,10 +256,10 @@ def archive_audio(input_file, output_file)
   log("Archiving audio: #{File.basename(input_file)}")
   
   ffmpeg_cmd = <<~CMD
-    #{FFMPEG} -y -i "#{input_file}" -c:a libopus -b:a 24k "#{output_file}" 2>>"#{ERRORS_LOG}"
+    #{FFMPEG} -y -i "#{input_file}" -c:a libopus -b:a 24k "#{output_file}"
   CMD
   
-  unless system(ffmpeg_cmd, out: File::NULL)
+  unless system(ffmpeg_cmd, out: File::NULL, err: [ERRORS_LOG, 'a'])
     log_error("Audio archival failed: #{File.basename(input_file)}")
     return false
   end
@@ -272,10 +272,19 @@ end
 # LLM INTERACTION
 #######################################
 
+def sanitize_for_json(str)
+  # Make a best-effort UTF-8 string safe for JSON encoding.
+  # Force to UTF-8 so we don't blow up on "invalid byte sequence in US-ASCII",
+  # then scrub invalid sequences using stdlib/core String#scrub.
+  s = str.to_s.dup
+  s.force_encoding(Encoding::UTF_8)
+  s = s.scrub('')
+  s.delete("\u0000")
+end
+
 def call_llm(system_prompt, user_content)
-  # Strip control bytes that can break JSON
-  clean_system = system_prompt.gsub(/\x00/, '')
-  clean_user   = user_content.gsub(/\x00/, '')
+  clean_system = sanitize_for_json(system_prompt)
+  clean_user   = sanitize_for_json(user_content)
   
   payload = {
     model: LLM_MODEL,
@@ -288,6 +297,9 @@ def call_llm(system_prompt, user_content)
   
   uri = URI(LLM_API_URL)
   http = Net::HTTP.new(uri.host, uri.port)
+  # Timeouts: without open_timeout, Net::HTTP can hang on connect.
+  http.open_timeout = 10
+  http.write_timeout = 30 if http.respond_to?(:write_timeout=)
   http.read_timeout = 300  # 5 minutes for long responses
   
   request = Net::HTTP::Post.new(uri.path)
@@ -295,11 +307,19 @@ def call_llm(system_prompt, user_content)
   request.body = payload.to_json
   
   begin
+    log("LLM request start (#{uri.host}:#{uri.port}#{uri.path}, model=#{LLM_MODEL})")
     response = http.request(request)
-    data = JSON.parse(response.body)
+    unless response.is_a?(Net::HTTPSuccess)
+      body_preview = (response.body || '').to_s[0, 500]
+      log_error("LLM API non-200: #{response.code} #{response.message}; body(0..500)=#{body_preview.inspect}")
+      return nil
+    end
+
+    body = response.body.to_s
+    data = JSON.parse(body)
     data.dig('choices', 0, 'message', 'content')
   rescue StandardError => e
-    log_error("LLM API call failed: #{e.message}")
+    log_error("LLM API call failed: #{e.class}: #{e.message}")
     nil
   end
 end
@@ -374,21 +394,71 @@ end
 # INDEX MANAGEMENT
 #######################################
 
+def valid_date_key?(s)
+  return false unless s.is_a?(String) && s.length == 10
+  return false unless s.getbyte(4) == '-'.ord && s.getbyte(7) == '-'.ord
+
+  digits = (0..9).map { |d| (d + '0'.ord).chr }
+  [0, 1, 2, 3, 5, 6, 8, 9].all? { |i| digits.include?(s[i]) }
+end
+
+def parse_index_line(raw_line)
+  s = raw_line.to_s.strip
+  return nil if s.empty?
+
+  # Accept either:
+  # - "**YYYY-MM-DD**: themes"
+  # - "YYYY-MM-DD: themes"
+  if s.start_with?('**') && s.length >= 14 && s[12, 2] == '**'
+    date_str = s[2, 10].to_s
+    rest = s[14..].to_s.lstrip
+  else
+    date_str = s[0, 10].to_s
+    rest = s[10..].to_s
+  end
+
+  return nil unless valid_date_key?(date_str)
+
+  rest = rest.lstrip
+  return nil unless rest.start_with?(':')
+
+  themes = rest[1..].to_s.strip
+  [date_str, themes]
+end
+
+def render_index_markdown(entries)
+  entries.keys.sort.map do |date_str|
+    themes = entries[date_str].to_s.strip
+    "**#{date_str}**: #{themes}"
+  end.join("\n\n") + "\n"
+end
+
 def update_index(date_str, themes)
   log("Updating index for: #{date_str}")
   
   FileUtils.touch(INDEX_FILE)
-  
-  # Read existing entries, filter out this date
-  existing = File.readlines(INDEX_FILE)
-                 .reject { |line| line.start_with?("#{date_str}:") }
-  
-  # Add new entry
-  existing << "#{date_str}: #{themes}\n"
-  
-  # Sort by date and write back
-  sorted = existing.sort
-  File.write(INDEX_FILE, sorted.join)
+
+  entries = {}     # { "YYYY-MM-DD" => "themes..." }
+  other_lines = [] # Preserve any non-entry lines (e.g., a header)
+
+  File.readlines(INDEX_FILE).each do |line|
+    parsed = parse_index_line(line)
+    if parsed
+      d, t = parsed
+      entries[d] = t
+    else
+      other_lines << line.rstrip
+    end
+  end
+
+  entries[date_str] = themes.to_s.strip
+
+  parts = []
+  preserved = other_lines.reject { |l| l.strip.empty? }.join("\n")
+  parts << preserved unless preserved.empty?
+  parts << render_index_markdown(entries).strip
+
+  File.write(INDEX_FILE, parts.join("\n\n") + "\n")
   
   log("Index updated for #{date_str}")
 end
@@ -542,26 +612,34 @@ def main
   log('==========================================')
   
   setup_signal_handlers
+  lock_acquired = false
   acquire_lock
+  lock_acquired = true
 
-  ok =
-    if options[:regenerate_date] && options[:regenerate_only]
-      regenerate_summary_and_index_for_date(options[:regenerate_date])
-    else
-      run_ok = copy_new_recordings
-      run_ok &&= process_recordings
-      run_ok &&= regenerate_summary_and_index_for_date(options[:regenerate_date]) if options[:regenerate_date]
-      run_ok
-    end
+  exit_code = 1
+  begin
+    ok =
+      if options[:regenerate_date] && options[:regenerate_only]
+        regenerate_summary_and_index_for_date(options[:regenerate_date])
+      else
+        run_ok = copy_new_recordings
+        run_ok &&= process_recordings
+        run_ok &&= regenerate_summary_and_index_for_date(options[:regenerate_date]) if options[:regenerate_date]
+        run_ok
+      end
 
-  exit_code = ok ? 0 : 1
-  
-  release_lock
-  
-  log('==========================================')
-  log("Pipeline completed (exit code: #{exit_code})")
-  log('==========================================')
-  
+    exit_code = ok ? 0 : 1
+  rescue StandardError => e
+    log_error("Unhandled exception: #{e.class}: #{e.message}")
+    e.backtrace&.first(50)&.each { |line| log_error("  #{line}") }
+    exit_code = 1
+  ensure
+    release_lock if lock_acquired
+    log('==========================================')
+    log("Pipeline completed (exit code: #{exit_code})")
+    log('==========================================')
+  end
+
   exit exit_code
 end
 
