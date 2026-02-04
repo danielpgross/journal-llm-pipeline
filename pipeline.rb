@@ -185,6 +185,19 @@ def extract_date_from_filename(filename)
   end
 end
 
+# Extract time from Voice Memo filename
+# Format: "20260203 122433-260D80A4.m4a" → "122433" (HHMMSS, 24h)
+def extract_time_from_filename(filename)
+  basename = File.basename(filename, '.*')
+
+  if basename =~ /\A\d{8}\s+(\d{6})-[A-Za-z0-9]+\z/
+    $1
+  else
+    log_error("Cannot parse time from filename: #{filename}")
+    nil
+  end
+end
+
 # Extract UUID from Voice Memo filename
 # Format: "20260125 120414-4525A250.m4a" → "4525A250"
 def extract_uuid_from_filename(filename)
@@ -198,19 +211,36 @@ def extract_uuid_from_filename(filename)
   end
 end
 
+def format_time_for_dir(time_str)
+  # time_str is "HHMMSS" (24h). Turn it into something readable and sortable.
+  # Example: "122433" -> "12h24"
+  return nil unless time_str.is_a?(String) && time_str.match?(/\A\d{6}\z/)
+
+  hh = time_str[0, 2]
+  mm = time_str[2, 2]
+  "#{hh}h#{mm}"
+end
+
+def recording_dir_for(date_dir, uuid, time_str)
+  time_prefix = format_time_for_dir(time_str) || time_str
+  File.join(date_dir, 'recordings', "#{time_prefix}-#{uuid}")
+end
+
 # Check if recording is already processed
-def processed?(date_dir, uuid)
-  recording_dir = File.join(date_dir, 'recordings', uuid)
+def processed?(date_dir, uuid, time_str)
+  recording_dir = recording_dir_for(date_dir, uuid, time_str)
   File.exist?(File.join(recording_dir, 'transcript.txt')) &&
     File.exist?(File.join(recording_dir, 'audio.opus'))
 end
 
-def has_transcript?(date_dir, uuid)
-  File.exist?(File.join(date_dir, 'recordings', uuid, 'transcript.txt'))
+def has_transcript?(date_dir, uuid, time_str)
+  recording_dir = recording_dir_for(date_dir, uuid, time_str)
+  File.exist?(File.join(recording_dir, 'transcript.txt'))
 end
 
-def has_audio?(date_dir, uuid)
-  File.exist?(File.join(date_dir, 'recordings', uuid, 'audio.opus'))
+def has_audio?(date_dir, uuid, time_str)
+  recording_dir = recording_dir_for(date_dir, uuid, time_str)
+  File.exist?(File.join(recording_dir, 'audio.opus'))
 end
 
 #######################################
@@ -516,15 +546,16 @@ def copy_new_recordings
     dest = File.join(INBOX_DIR, basename)
 
     date_str = extract_date_from_filename(basename)
+    time_str = extract_time_from_filename(basename)
     uuid = extract_uuid_from_filename(basename)
 
     # If we can't parse identifiers, skip copying (still log in helpers)
-    next if date_str.nil? || uuid.nil?
+    next if date_str.nil? || time_str.nil? || uuid.nil?
 
     date_dir = File.join(ICLOUD_OUTPUT_DIR, date_str)
 
     # Skip if already fully processed in iCloud output
-    next if processed?(date_dir, uuid)
+    next if processed?(date_dir, uuid, time_str)
 
     # Skip if already staged
     next if File.exist?(dest)
@@ -557,15 +588,16 @@ def process_recordings
   
   memos.each do |memo|
     date_str = extract_date_from_filename(memo)
+    time_str = extract_time_from_filename(memo)
     uuid = extract_uuid_from_filename(memo)
     
-    next if date_str.nil? || uuid.nil?
+    next if date_str.nil? || time_str.nil? || uuid.nil?
     
     date_dir = File.join(ICLOUD_OUTPUT_DIR, date_str)
-    recording_dir = File.join(date_dir, 'recordings', uuid)
+    recording_dir = recording_dir_for(date_dir, uuid, time_str)
     
     # Check if already fully processed
-    if processed?(date_dir, uuid)
+    if processed?(date_dir, uuid, time_str)
       log("Already processed: #{File.basename(memo)}")
       next
     end
@@ -574,12 +606,12 @@ def process_recordings
     FileUtils.mkdir_p(recording_dir)
     
     # Transcribe if needed
-    unless has_transcript?(date_dir, uuid)
+    unless has_transcript?(date_dir, uuid, time_str)
       next unless transcribe_recording(memo, recording_dir)
     end
     
     # Archive audio if needed
-    unless has_audio?(date_dir, uuid)
+    unless has_audio?(date_dir, uuid, time_str)
       next unless archive_audio(memo, File.join(recording_dir, 'audio.opus'))
     end
     
