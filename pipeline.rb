@@ -8,6 +8,7 @@ require 'net/http'
 require 'uri'
 require 'fileutils'
 require 'optparse'
+require 'open3'
 
 # LaunchAgents often run with LANG/LC_* unset, which can make Ruby default to
 # US-ASCII and then explode on UTF-8 content (e.g., index.md with smart quotes).
@@ -24,6 +25,27 @@ STDERR.set_encoding(Encoding::UTF_8)
 VOICE_MEMOS_DIR = File.expand_path('~/Library/Group Containers/group.com.apple.VoiceMemos.shared/Recordings')
 ICLOUD_OUTPUT_DIR = File.expand_path('~/Library/Mobile Documents/com~apple~CloudDocs/VoiceNotes')
 
+# New output subroots (journals vs discussions)
+JOURNALS_ROOT = File.join(ICLOUD_OUTPUT_DIR, 'journals')
+DISCUSSIONS_ROOT = File.join(ICLOUD_OUTPUT_DIR, 'discussions')
+JOURNALS_INDEX_FILE = File.join(JOURNALS_ROOT, 'index.md')
+
+# Folder UUID routing (Voice Memos folder UUIDs from CloudRecordings.db)
+# Only recordings explicitly in one of these folders are processed.
+#
+# Configure as comma-separated UUID lists via LaunchAgent EnvironmentVariables.
+JOURNAL_FOLDER_UUIDS = ENV.fetch('JOURNAL_FOLDER_UUIDS', '').split(',').map(&:strip).reject(&:empty?)
+DISCUSSION_FOLDER_UUIDS = ENV.fetch('DISCUSSION_FOLDER_UUIDS', '').split(',').map(&:strip).reject(&:empty?)
+
+# CloudRecordings database path (for folder UUID lookup)
+CLOUD_RECORDINGS_DB = File.expand_path('~/Library/Group Containers/group.com.apple.VoiceMemos.shared/Recordings/CloudRecordings.db')
+
+# Recording kinds
+module RecordingKind
+  JOURNAL = :journal
+  DISCUSSION = :discussion
+end
+
 # Local unprivileged workspace (logs/state/tmp/inbox)
 WORKSPACE_DIR = File.expand_path('~/Library/Application Support/VoiceNotesPipeline')
 INBOX_DIR     = File.join(WORKSPACE_DIR, 'inbox')
@@ -33,17 +55,19 @@ LOGS_DIR      = File.join(WORKSPACE_DIR, 'logs')
 LOCKFILE      = File.join(STATE_DIR, 'lockfile')
 PIPELINE_LOG  = File.join(LOGS_DIR, 'pipeline.log')
 ERRORS_LOG    = File.join(LOGS_DIR, 'errors.log')
-INDEX_FILE    = File.join(ICLOUD_OUTPUT_DIR, 'index.md')
 
 # Script directory (for prompts)
 SCRIPT_DIR = File.dirname(File.realpath(__FILE__))
 SUMMARY_PROMPT_FILE = File.join(SCRIPT_DIR, 'prompts', 'summary_system.txt')
 THEMES_PROMPT_FILE  = File.join(SCRIPT_DIR, 'prompts', 'themes_system.txt')
+DISCUSSION_SUMMARY_PROMPT_FILE = File.join(SCRIPT_DIR, 'prompts', 'discussion_summary_system.txt')
 
 # Tools
 FFMPEG       = '/opt/homebrew/bin/ffmpeg'
 WHISPER      = '/opt/homebrew/bin/whisper-cli'
 WHISPER_MODEL = File.expand_path('~/.local/share/whisper/ggml-small.en.bin')
+# Tinydiarize model (required for `--tinydiarize`)
+WHISPER_TDRZ_MODEL = File.expand_path('~/.local/share/whisper/ggml-small.en-tdrz.bin')
 
 # LM Studio API (OpenAI-compatible)
 LLM_API_URL = 'http://localhost:1234/v1/chat/completions'
@@ -79,6 +103,8 @@ def init_directories
     FileUtils.mkdir_p(dir)
   end
   FileUtils.mkdir_p(ICLOUD_OUTPUT_DIR)
+  FileUtils.mkdir_p(JOURNALS_ROOT)
+  FileUtils.mkdir_p(DISCUSSIONS_ROOT)
 end
 
 #######################################
@@ -226,11 +252,142 @@ def recording_dir_for(date_dir, uuid, time_str)
   File.join(date_dir, 'recordings', "#{time_prefix}-#{uuid}")
 end
 
-# Check if recording is already processed
+#######################################
+# PATH HELPERS (JOURNALS vs DISCUSSIONS)
+#######################################
+
+# Get the date directory for a journal recording
+def journal_date_dir(date_str)
+  File.join(JOURNALS_ROOT, date_str)
+end
+
+# Get the recording directory for a journal
+def journal_recording_dir(date_str, uuid, time_str)
+  recording_dir_for(journal_date_dir(date_str), uuid, time_str)
+end
+
+# Get the directory for a discussion recording
+# Discussions use a flat structure: discussions/YYYY-MM-DD/<time>-<uuid>/
+def discussion_dir_for(date_str, uuid, time_str)
+  time_prefix = format_time_for_dir(time_str) || time_str
+  File.join(DISCUSSIONS_ROOT, date_str, "#{time_prefix}-#{uuid}")
+end
+
+# Get the output directory for a recording based on its kind
+def output_dir_for_recording(kind, date_str, uuid, time_str)
+  case kind
+  when RecordingKind::JOURNAL
+    journal_recording_dir(date_str, uuid, time_str)
+  when RecordingKind::DISCUSSION
+    discussion_dir_for(date_str, uuid, time_str)
+  else
+    raise ArgumentError, "Unknown recording kind: #{kind.inspect}"
+  end
+end
+
+#######################################
+# RECORDING KIND CLASSIFICATION
+#######################################
+
+# Escape a string for safe single-quoted SQLite interpolation
+def sqlite_escape(s)
+  s.to_s.gsub("'", "''")
+end
+
+# Look up folder UUID for a recording from CloudRecordings.db
+# Returns { folder_uuid: String, folder_label: String|nil } or nil on failure
+def lookup_recording_folder(filename)
+  return nil unless File.exist?(CLOUD_RECORDINGS_DB)
+  return nil unless File.readable?(CLOUD_RECORDINGS_DB)
+
+  basename = File.basename(filename, '.*')
+  uuid = extract_uuid_from_filename(filename)
+  return nil if uuid.nil?
+
+  # Single query that matches either by path substring (best) or by ZUNIQUEID (fallback)
+  query = <<~SQL
+    SELECT
+      f.ZUUID AS folder_uuid,
+      r.ZCUSTOMLABEL AS recording_label
+    FROM ZCLOUDRECORDING r
+    LEFT JOIN ZFOLDER f ON f.Z_PK = r.ZFOLDER
+    WHERE (r.ZPATH LIKE '%#{sqlite_escape(basename)}%' OR r.ZUNIQUEID = '#{sqlite_escape(uuid)}')
+    ORDER BY (r.ZPATH LIKE '%#{sqlite_escape(basename)}%') DESC
+    LIMIT 1;
+  SQL
+
+  begin
+    # Use system sqlite3, output as CSV for easy parsing. Capture stderr to avoid launchd log spam.
+    cmd = ['sqlite3', '-csv', '-readonly', CLOUD_RECORDINGS_DB, query]
+    stdout, stderr, status = Open3.capture3(*cmd)
+    return nil unless status.success?
+
+    line = stdout.strip
+    return nil if line.empty?
+
+    parts = line.split(',').map { |p| p.gsub(/\A"|"\z/, '') }
+    folder_uuid = parts[0].to_s
+    recording_label = parts[1]
+
+    return nil if folder_uuid.empty?
+
+    { folder_uuid: folder_uuid, folder_label: recording_label }
+  rescue StandardError => e
+    log_error("CloudRecordings lookup failed: #{e.class}: #{e.message}")
+    nil
+  end
+end
+
+# Classify a recording based on folder UUID.
+# Returns :journal, :discussion, or nil (meaning: ignore / not explicitly routed).
+def classify_recording(filename)
+  # Memoize per-process-run to avoid duplicate DB lookups + logs across
+  # copy_new_recordings + process_recordings.
+  @recording_kind_cache ||= {}
+  cache_key = File.basename(filename.to_s)
+  return @recording_kind_cache[cache_key] if @recording_kind_cache.key?(cache_key)
+
+  folder_info = lookup_recording_folder(filename)
+  if folder_info.nil?
+    @recording_kind_cache[cache_key] = nil
+    return nil
+  end
+
+  folder_uuid = folder_info[:folder_uuid]
+
+  if DISCUSSION_FOLDER_UUIDS.include?(folder_uuid)
+    log("Classified as discussion (folder: #{folder_uuid}, label: #{folder_info[:folder_label].inspect}): #{File.basename(filename)}")
+    @recording_kind_cache[cache_key] = RecordingKind::DISCUSSION
+    return RecordingKind::DISCUSSION
+  end
+
+  if JOURNAL_FOLDER_UUIDS.include?(folder_uuid)
+    log("Classified as journal (folder: #{folder_uuid}, label: #{folder_info[:folder_label].inspect}): #{File.basename(filename)}")
+    @recording_kind_cache[cache_key] = RecordingKind::JOURNAL
+    return RecordingKind::JOURNAL
+  end
+
+  @recording_kind_cache[cache_key] = nil
+  nil
+end
+
+# Check if recording is already processed (basic check for a specific directory)
 def processed?(date_dir, uuid, time_str)
   recording_dir = recording_dir_for(date_dir, uuid, time_str)
   File.exist?(File.join(recording_dir, 'transcript.txt')) &&
     File.exist?(File.join(recording_dir, 'audio.opus'))
+end
+
+# Check if recording is already processed in a specific output directory (no date_dir nesting)
+def processed_in_dir?(output_dir)
+  File.exist?(File.join(output_dir, 'transcript.txt')) &&
+    File.exist?(File.join(output_dir, 'audio.opus'))
+end
+
+# Check if recording has been processed
+def recording_already_processed?(kind, date_str, uuid, time_str)
+  output_dir = output_dir_for_recording(kind, date_str, uuid, time_str)
+  processed_in_dir?(output_dir)
 end
 
 def has_transcript?(date_dir, uuid, time_str)
@@ -247,34 +404,52 @@ end
 # TRANSCRIPTION
 #######################################
 
-def transcribe_recording(input_file, output_dir)
-  temp_wav = File.join(TMP_DIR, "__input_#{Process.pid}.wav")
-  transcript_base = File.join(output_dir, 'transcript')
-  
-  log("Transcribing: #{File.basename(input_file)}")
-  
-  # Convert m4a to 16kHz mono wav
+# Convert audio file to 16kHz mono WAV for whisper
+def convert_to_wav(input_file, output_wav)
   ffmpeg_cmd = <<~CMD
-    #{FFMPEG} -y -i "#{input_file}" -ar 16000 -ac 1 -c:a pcm_s16le "#{temp_wav}"
+    #{FFMPEG} -y -i "#{input_file}" -ar 16000 -ac 1 -c:a pcm_s16le "#{output_wav}"
   CMD
   
   unless system(ffmpeg_cmd, out: File::NULL, err: [ERRORS_LOG, 'a'])
     log_error("Failed to convert audio: #{File.basename(input_file)}")
     return false
   end
+  true
+end
+
+# Run whisper transcription with configurable options
+# Options:
+#   :vtt - also output VTT format (default: false)
+#   :diarize - attempt tinydiarize (default: false; requires a tdrz model)
+# Returns true on success, false on failure
+def run_whisper(wav_file, transcript_base, model_path, options = {})
+  extra_flags = []
+  extra_flags << '-ovtt' if options[:vtt]
+  extra_flags << '--tinydiarize' if options[:diarize]
   
-  # Transcribe with whisper
   whisper_cmd = <<~CMD
     #{WHISPER} \
-      -m "#{WHISPER_MODEL}" \
-      -f "#{temp_wav}" \
+      -m "#{model_path}" \
+      -f "#{wav_file}" \
       -l en \
       -nt \
       -otxt \
+      #{extra_flags.join(' ')} \
       -of "#{transcript_base}"
   CMD
   
-  unless system(whisper_cmd, out: File::NULL, err: [ERRORS_LOG, 'a'])
+  system(whisper_cmd, out: File::NULL, err: [ERRORS_LOG, 'a'])
+end
+
+def transcribe_recording(input_file, output_dir)
+  temp_wav = File.join(TMP_DIR, "__input_#{Process.pid}.wav")
+  transcript_base = File.join(output_dir, 'transcript')
+  
+  log("Transcribing: #{File.basename(input_file)}")
+  
+  return false unless convert_to_wav(input_file, temp_wav)
+  
+  unless run_whisper(temp_wav, transcript_base, WHISPER_MODEL)
     log_error("Transcription failed: #{File.basename(input_file)}")
     FileUtils.rm_f(temp_wav)
     return false
@@ -282,6 +457,36 @@ def transcribe_recording(input_file, output_dir)
   
   FileUtils.rm_f(temp_wav)
   log("Transcription complete: #{File.basename(input_file)}")
+  true
+end
+
+# Transcribe a discussion recording with diarization (speaker identification)
+# Outputs: transcript.txt (plain text) and diarization.txt (timestamped speaker segments)
+def transcribe_discussion(input_file, output_dir)
+  temp_wav = File.join(TMP_DIR, "__input_#{Process.pid}.wav")
+  transcript_base = File.join(output_dir, 'transcript')
+  diarization_file = File.join(output_dir, 'diarization.txt')
+  
+  log("Transcribing discussion: #{File.basename(input_file)}")
+  
+  return false unless convert_to_wav(input_file, temp_wav)
+  
+  # Try with diarization first, fall back to regular transcription
+  if File.exist?(WHISPER_TDRZ_MODEL) && run_whisper(temp_wav, transcript_base, WHISPER_TDRZ_MODEL, vtt: true, diarize: true)
+    log("Diarization transcription complete: #{File.basename(input_file)}")
+  elsif run_whisper(temp_wav, transcript_base, WHISPER_MODEL, vtt: true)
+    log("Transcription complete (diarization unavailable): #{File.basename(input_file)}")
+  else
+    log_error("Transcription failed: #{File.basename(input_file)}")
+    FileUtils.rm_f(temp_wav)
+    return false
+  end
+  
+  # Copy VTT as diarization artifact (has timestamps, and speaker IDs if diarization worked)
+  vtt_file = "#{transcript_base}.vtt"
+  FileUtils.cp(vtt_file, diarization_file) if File.exist?(vtt_file)
+  
+  FileUtils.rm_f(temp_wav)
   true
 end
 
@@ -363,6 +568,14 @@ end
 # SUMMARIZATION
 #######################################
 
+# Gather all journal transcripts for a date
+def gather_journal_transcripts(date_str)
+  date_dir = journal_date_dir(date_str)
+  return [] unless Dir.exist?(date_dir)
+  
+  Dir.glob(File.join(date_dir, 'recordings', '*', 'transcript.txt'))
+end
+
 def generate_daily_summary(date_dir)
   date_str = File.basename(date_dir)
   summary_file = File.join(date_dir, 'summary.md')
@@ -371,8 +584,8 @@ def generate_daily_summary(date_dir)
   
   system_prompt = File.read(SUMMARY_PROMPT_FILE)
   
-  # Concatenate all transcripts
-  transcripts = Dir.glob(File.join(date_dir, 'recordings', '*', 'transcript.txt'))
+  # Gather transcripts from both new and legacy journal paths
+  transcripts = gather_journal_transcripts(date_str)
   
   if transcripts.empty?
     log("No transcripts found for #{date_str}, skipping summary")
@@ -393,6 +606,44 @@ def generate_daily_summary(date_dir)
   
   File.write(summary_file, summary)
   log("Summary written: summary.md")
+  true
+end
+
+# Generate a summary for a single discussion recording
+# Discussion summaries are per-recording (not daily rollups)
+def generate_discussion_summary(discussion_dir)
+  summary_file = File.join(discussion_dir, 'summary.md')
+  transcript_file = File.join(discussion_dir, 'transcript.txt')
+  diarization_file = File.join(discussion_dir, 'diarization.txt')
+  
+  unless File.exist?(transcript_file)
+    log("No transcript found in #{discussion_dir}, skipping summary")
+    return false
+  end
+  
+  log("Generating discussion summary for: #{File.basename(discussion_dir)}")
+  
+  system_prompt = File.read(DISCUSSION_SUMMARY_PROMPT_FILE)
+  
+  # Build input: transcript + optional diarization context
+  transcript_content = File.read(transcript_file)
+  
+  user_input = if File.exist?(diarization_file)
+    diarization_content = File.read(diarization_file)
+    "--- Transcript ---\n#{transcript_content}\n\n--- Diarization/Timestamps ---\n#{diarization_content}"
+  else
+    transcript_content
+  end
+  
+  summary = call_llm(system_prompt, user_input)
+  
+  if summary.nil? || summary.empty?
+    log_error("Failed to generate discussion summary for #{File.basename(discussion_dir)}")
+    return false
+  end
+  
+  File.write(summary_file, summary)
+  log("Discussion summary written: #{File.join(File.basename(discussion_dir), 'summary.md')}")
   true
 end
 
@@ -471,12 +722,12 @@ end
 def update_index(date_str, themes)
   log("Updating index for: #{date_str}")
   
-  FileUtils.touch(INDEX_FILE)
+  FileUtils.touch(JOURNALS_INDEX_FILE)
 
   entries = {}     # { "YYYY-MM-DD" => "themes..." }
   other_lines = [] # Preserve any non-entry lines (e.g., a header)
 
-  File.open(INDEX_FILE, 'r:bom|utf-8').each_line do |line|
+  File.open(JOURNALS_INDEX_FILE, 'r:bom|utf-8').each_line do |line|
     clean = sanitize_utf8(line)
     parsed = parse_index_line(clean)
     if parsed
@@ -494,19 +745,19 @@ def update_index(date_str, themes)
   parts << preserved unless preserved.empty?
   parts << render_index_markdown(entries).strip
 
-  File.write(INDEX_FILE, parts.join("\n\n") + "\n", mode: 'w:UTF-8')
+  File.write(JOURNALS_INDEX_FILE, parts.join("\n\n") + "\n", mode: 'w:UTF-8')
   
   log("Index updated for #{date_str}")
 end
 
 def regenerate_summary_and_index_for_date(date_str)
-  date_dir = File.join(ICLOUD_OUTPUT_DIR, date_str)
-
+  date_dir = journal_date_dir(date_str)
+  
   unless Dir.exist?(date_dir)
     log_error("Date directory not found: #{date_dir}")
     return false
   end
-
+  
   ok = generate_daily_summary(date_dir)
   return false unless ok
 
@@ -552,10 +803,15 @@ def copy_new_recordings
     # If we can't parse identifiers, skip copying (still log in helpers)
     next if date_str.nil? || time_str.nil? || uuid.nil?
 
-    date_dir = File.join(ICLOUD_OUTPUT_DIR, date_str)
+    # Classify recording to determine where to check for "already processed"
+    kind = classify_recording(memo)
+    if kind.nil?
+      log("Ignoring (not in journal/discussion folders): #{basename}")
+      next
+    end
 
-    # Skip if already fully processed in iCloud output
-    next if processed?(date_dir, uuid, time_str)
+    # Skip if already fully processed
+    next if recording_already_processed?(kind, date_str, uuid, time_str)
 
     # Skip if already staged
     next if File.exist?(dest)
@@ -570,7 +826,8 @@ def copy_new_recordings
 end
 
 def process_recordings
-  touched_dates = []
+  touched_journal_dates = []  # Only journals get daily rollups
+  processed_discussions = []  # Track discussions for per-item summaries
   
   # Check if inbox exists
   unless Dir.exist?(INBOX_DIR)
@@ -593,39 +850,61 @@ def process_recordings
     
     next if date_str.nil? || time_str.nil? || uuid.nil?
     
-    date_dir = File.join(ICLOUD_OUTPUT_DIR, date_str)
-    recording_dir = recording_dir_for(date_dir, uuid, time_str)
+    # Classify recording to determine output path and processing behavior
+    kind = classify_recording(memo)
+    if kind.nil?
+      log("Ignoring inbox recording (not in journal/discussion folders): #{File.basename(memo)}")
+      FileUtils.rm_f(memo)
+      next
+    end
+    
+    # Get the appropriate output directory
+    output_dir = output_dir_for_recording(kind, date_str, uuid, time_str)
     
     # Check if already fully processed
-    if processed?(date_dir, uuid, time_str)
+    if recording_already_processed?(kind, date_str, uuid, time_str)
       log("Already processed: #{File.basename(memo)}")
       next
     end
     
-    # Create recording directory
-    FileUtils.mkdir_p(recording_dir)
+    # Create output directory
+    FileUtils.mkdir_p(output_dir)
     
-    # Transcribe if needed
-    unless has_transcript?(date_dir, uuid, time_str)
-      next unless transcribe_recording(memo, recording_dir)
+    # Transcribe (with diarization for discussions)
+    unless File.exist?(File.join(output_dir, 'transcript.txt'))
+      if kind == RecordingKind::DISCUSSION
+        next unless transcribe_discussion(memo, output_dir)
+      else
+        next unless transcribe_recording(memo, output_dir)
+      end
     end
     
     # Archive audio if needed
-    unless has_audio?(date_dir, uuid, time_str)
-      next unless archive_audio(memo, File.join(recording_dir, 'audio.opus'))
+    unless File.exist?(File.join(output_dir, 'audio.opus'))
+      next unless archive_audio(memo, File.join(output_dir, 'audio.opus'))
     end
     
-    # Track this date as touched
-    touched_dates << date_str unless touched_dates.include?(date_str)
+    # Track based on kind
+    case kind
+    when RecordingKind::JOURNAL
+      touched_journal_dates << date_str unless touched_journal_dates.include?(date_str)
+    when RecordingKind::DISCUSSION
+      processed_discussions << output_dir
+    end
     
     # Delete inbox copy after successful processing
     FileUtils.rm_f(memo)
     log("Processed and removed from inbox: #{File.basename(memo)}")
   end
   
-  # Generate summaries and themes for touched dates
-  touched_dates.each do |date_str|
-    date_dir = File.join(ICLOUD_OUTPUT_DIR, date_str)
+  # Generate per-discussion summaries
+  processed_discussions.each do |discussion_dir|
+    generate_discussion_summary(discussion_dir)
+  end
+  
+  # Generate daily summaries, themes, and update index for journals only
+  touched_journal_dates.each do |date_str|
+    date_dir = journal_date_dir(date_str)
     
     # Generate summary
     next unless generate_daily_summary(date_dir)
@@ -648,7 +927,7 @@ def main
   log('==========================================')
   log('Pipeline started')
   log('==========================================')
-  
+
   setup_signal_handlers
   lock_acquired = false
   acquire_lock

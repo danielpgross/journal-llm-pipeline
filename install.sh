@@ -103,6 +103,11 @@ if [[ ! -f "${HOME}/.local/share/whisper/ggml-small.en.bin" ]]; then
     missing+=("Whisper model (~/.local/share/whisper/ggml-small.en.bin)")
 fi
 
+# Optional: tinydiarize model for diarization support
+if [[ ! -f "${HOME}/.local/share/whisper/ggml-small.en-tdrz.bin" ]]; then
+    missing+=("Diarization model (~/.local/share/whisper/ggml-small.en-tdrz.bin) for --tinydiarize")
+fi
+
 if [[ ${#missing[@]} -gt 0 ]]; then
     echo "   Missing dependencies:"
     for dep in "${missing[@]}"; do

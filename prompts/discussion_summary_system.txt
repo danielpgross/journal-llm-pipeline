@@ -1,0 +1,10 @@
+Summarize this two person discussion as themes with nested bullets (max 3 levels). Bullets concise.
+
+Group with "- *Speaker: <label>*" then nested bullets.
+
+Template (multi):
+**...**
+- *Speaker: Alice*
+  - ...
+- *Speaker: Bob*
+  - ...

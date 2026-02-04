@@ -29,6 +29,8 @@ If you want the full design notes, see `plan.md`.
   - `state/lockfile` (prevents overlapping runs)
   - `tmp/` (temp audio conversion)
 - **iCloud output root (protected)**: `~/Library/Mobile Documents/com~apple~CloudDocs/VoiceNotes/`
+  - `journals/` - personal journal entries (daily summaries, themes, index)
+  - `discussions/` - multi-speaker conversations (per-recording summaries)
 
 ## Dependencies
 
@@ -100,23 +102,95 @@ The plist is configured to run **every 2 hours between 08:00 and 00:00 inclusive
 
 ## Output format
 
-For each date, outputs are written under:
+The pipeline distinguishes between **journals** (personal single-speaker entries) and **discussions** (multi-speaker conversations).
 
-`~/Library/Mobile Documents/com~apple~CloudDocs/VoiceNotes/YYYY-MM-DD/`
+### Journals
 
-- `recordings/<UUID>/transcript.txt`
-- `recordings/<UUID>/audio.opus`
-- `summary.md`
+Personal journal entries are written under:
+
+`~/Library/Mobile Documents/com~apple~CloudDocs/VoiceNotes/journals/YYYY-MM-DD/`
+
+- `recordings/<time>-<UUID>/transcript.txt`
+- `recordings/<time>-<UUID>/audio.opus`
+- `summary.md` (daily rollup of all journals for that date)
 
 Additionally:
 
-- `~/Library/Mobile Documents/com~apple~CloudDocs/VoiceNotes/index.md` contains lines like:
-  - `2026-01-25: work planning, system design, automation ideas`
+- `~/Library/Mobile Documents/com~apple~CloudDocs/VoiceNotes/journals/index.md` contains lines like:
+  - `**2026-01-25**: work planning, system design, automation ideas`
+
+### Discussions
+
+Multi-speaker discussions are written under:
+
+`~/Library/Mobile Documents/com~apple~CloudDocs/VoiceNotes/discussions/YYYY-MM-DD/<time>-<UUID>/`
+
+- `transcript.txt`
+- `audio.opus`
+- `diarization.txt` (timestamped segments, speaker labels if available)
+- `summary.md` (per-discussion summary)
+
+Discussions do **not** get daily rollups or index entries.
+
+## Folder routing (journals vs discussions)
+
+Recordings are only processed if they are explicitly in one of the configured Voice Memos folders:
+
+- **Journals**: recordings in `JOURNAL_FOLDER_UUIDS`
+- **Discussions**: recordings in `DISCUSSION_FOLDER_UUIDS`
+
+Anything not in either list is ignored.
+
+### Finding folder UUIDs
+
+Find folder UUIDs from the CloudRecordings database:
+
+1. **Create a folder in Voice Memos** (iOS/macOS) for discussions
+2. **Find the folder's UUID** in the CloudRecordings database:
+   ```bash
+   sqlite3 -readonly ~/Library/Group\ Containers/group.com.apple.VoiceMemos.shared/CloudRecordings.db \
+     "SELECT ZUUID AS folder_uuid, ZCUSTOMLABEL FROM ZFOLDER;"
+   ```
+   Note: Folder names in the database may be encrypted; use the UUID (`folder_uuid` / `ZUUID`) as the stable key.
+
+### Configuring journals/discussions
+
+Set the environment variables (LaunchAgent `EnvironmentVariables` or your shell):
+
+```bash
+export JOURNAL_FOLDER_UUIDS="JOURNAL_UUID1,JOURNAL_UUID2"
+export DISCUSSION_FOLDER_UUIDS="DISCUSSION_UUID1,DISCUSSION_UUID2"
+```
+
+3. **Configure discussions** by setting the `DISCUSSION_FOLDER_UUIDS` environment variable:
+   ```bash
+   export DISCUSSION_FOLDER_UUIDS="ABC12345-1234-5678-90AB-CDEF01234567"
+   ```
+   For multiple folders, use comma-separated UUIDs:
+   ```bash
+   export DISCUSSION_FOLDER_UUIDS="UUID1,UUID2,UUID3"
+   ```
+
+4. **Move recordings** to your discussion folder in Voice Memos, and the pipeline will automatically:
+   - Transcribe with diarization (speaker identification, if supported by your whisper model)
+   - Generate per-recording summaries
+   - Skip daily rollups and index updates
+
+## Configuration
+
+Environment variables:
+
+| Variable | Description | Default |
+|----------|-------------|---------|
+| `JOURNAL_FOLDER_UUIDS` | Comma-separated Voice Memos folder UUIDs to treat as journals | (empty = process nothing) |
+| `DISCUSSION_FOLDER_UUIDS` | Comma-separated Voice Memos folder UUIDs to treat as discussions | (empty = no discussions) |
+| `CLOUD_RECORDINGS_DB` | Path to Voice Memos database for folder lookup | `~/Library/Group Containers/group.com.apple.VoiceMemos.shared/CloudRecordings.db` |
 
 ## Prompts
 
-- `prompts/summary_system.txt` controls daily summary generation
+- `prompts/summary_system.txt` controls daily journal summary generation
 - `prompts/themes_system.txt` controls theme extraction (expected to return a single comma-separated line)
+- `prompts/discussion_summary_system.txt` controls per-discussion summary generation
 
 ## Troubleshooting
 

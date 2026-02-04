@@ -9,6 +9,17 @@
     <array>
         <string>__HOME__/Library/Application Support/VoiceNotesPipeline.app/Contents/MacOS/VoiceNotesPipeline</string>
     </array>
+
+    <key>EnvironmentVariables</key>
+    <dict>
+        <!-- Comma-separated Voice Memos folder UUIDs to treat as journals -->
+        <key>JOURNAL_FOLDER_UUIDS</key>
+        <string></string>
+
+        <!-- Comma-separated Voice Memos folder UUIDs to treat as discussions -->
+        <key>DISCUSSION_FOLDER_UUIDS</key>
+        <string></string>
+    </dict>
     
     <!-- Run every 2 hours between 08:00 and 00:00 inclusive (local time). -->
     <key>StartCalendarInterval</key>
