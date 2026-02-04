@@ -9,6 +9,13 @@ require 'uri'
 require 'fileutils'
 require 'optparse'
 
+# LaunchAgents often run with LANG/LC_* unset, which can make Ruby default to
+# US-ASCII and then explode on UTF-8 content (e.g., index.md with smart quotes).
+Encoding.default_external = Encoding::UTF_8
+Encoding.default_internal = Encoding::UTF_8
+STDOUT.set_encoding(Encoding::UTF_8)
+STDERR.set_encoding(Encoding::UTF_8)
+
 #######################################
 # CONFIGURATION
 #######################################
@@ -272,10 +279,8 @@ end
 # LLM INTERACTION
 #######################################
 
-def sanitize_for_json(str)
-  # Make a best-effort UTF-8 string safe for JSON encoding.
-  # Force to UTF-8 so we don't blow up on "invalid byte sequence in US-ASCII",
-  # then scrub invalid sequences using stdlib/core String#scrub.
+def sanitize_utf8(str)
+  # Make a best-effort UTF-8 string safe for any downstream String ops.
   s = str.to_s.dup
   s.force_encoding(Encoding::UTF_8)
   s = s.scrub('')
@@ -283,8 +288,8 @@ def sanitize_for_json(str)
 end
 
 def call_llm(system_prompt, user_content)
-  clean_system = sanitize_for_json(system_prompt)
-  clean_user   = sanitize_for_json(user_content)
+  clean_system = sanitize_utf8(system_prompt)
+  clean_user   = sanitize_utf8(user_content)
   
   payload = {
     model: LLM_MODEL,
@@ -403,7 +408,7 @@ def valid_date_key?(s)
 end
 
 def parse_index_line(raw_line)
-  s = raw_line.to_s.strip
+  s = sanitize_utf8(raw_line).strip
   return nil if s.empty?
 
   # Accept either:
@@ -428,7 +433,7 @@ end
 
 def render_index_markdown(entries)
   entries.keys.sort.map do |date_str|
-    themes = entries[date_str].to_s.strip
+    themes = sanitize_utf8(entries[date_str]).strip
     "**#{date_str}**: #{themes}"
   end.join("\n\n") + "\n"
 end
@@ -441,24 +446,25 @@ def update_index(date_str, themes)
   entries = {}     # { "YYYY-MM-DD" => "themes..." }
   other_lines = [] # Preserve any non-entry lines (e.g., a header)
 
-  File.readlines(INDEX_FILE).each do |line|
-    parsed = parse_index_line(line)
+  File.open(INDEX_FILE, 'r:bom|utf-8').each_line do |line|
+    clean = sanitize_utf8(line)
+    parsed = parse_index_line(clean)
     if parsed
       d, t = parsed
       entries[d] = t
     else
-      other_lines << line.rstrip
+      other_lines << clean.rstrip
     end
   end
 
-  entries[date_str] = themes.to_s.strip
+  entries[date_str] = sanitize_utf8(themes).strip
 
   parts = []
   preserved = other_lines.reject { |l| l.strip.empty? }.join("\n")
   parts << preserved unless preserved.empty?
   parts << render_index_markdown(entries).strip
 
-  File.write(INDEX_FILE, parts.join("\n\n") + "\n")
+  File.write(INDEX_FILE, parts.join("\n\n") + "\n", mode: 'w:UTF-8')
   
   log("Index updated for #{date_str}")
 end
