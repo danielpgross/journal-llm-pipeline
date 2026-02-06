@@ -111,35 +111,11 @@ end
 # CLI OPTIONS
 #######################################
 
-def normalize_date_arg(date_arg)
-  return Time.now.strftime('%Y-%m-%d') if date_arg == 'today'
-  return date_arg if date_arg.match?(/\A\d{4}-\d{2}-\d{2}\z/)
-
-  raise OptionParser::InvalidArgument, "Invalid date: #{date_arg.inspect} (expected YYYY-MM-DD or 'today')"
-end
-
 def parse_cli_options(argv)
-  options = {
-    regenerate_date: nil,
-    regenerate_only: false
-  }
+  options = {}
 
   parser = OptionParser.new do |opts|
     opts.banner = 'Usage: ruby pipeline.rb [options]'
-
-    opts.on(
-      '--regenerate-summary DATE',
-      "Force regenerate summary + themes + index for DATE (YYYY-MM-DD or 'today')"
-    ) do |date_arg|
-      options[:regenerate_date] = normalize_date_arg(date_arg)
-    end
-
-    opts.on(
-      '--regenerate-only',
-      'Only run regeneration (skip copying/processing new recordings)'
-    ) do
-      options[:regenerate_only] = true
-    end
 
     opts.on('-h', '--help', 'Show help') do
       puts opts
@@ -311,7 +287,9 @@ def lookup_recording_folder(filename)
       r.ZCUSTOMLABEL AS recording_label
     FROM ZCLOUDRECORDING r
     LEFT JOIN ZFOLDER f ON f.Z_PK = r.ZFOLDER
-    WHERE (r.ZPATH LIKE '%#{sqlite_escape(basename)}%' OR r.ZUNIQUEID = '#{sqlite_escape(uuid)}')
+    WHERE
+      (r.ZPATH LIKE '%#{sqlite_escape(basename)}%' OR r.ZUNIQUEID = '#{sqlite_escape(uuid)}')
+      AND r.ZEVICTIONDATE IS NULL
     ORDER BY (r.ZPATH LIKE '%#{sqlite_escape(basename)}%') DESC
     LIMIT 1;
   SQL
@@ -362,7 +340,6 @@ def classify_recording(filename)
   end
 
   if JOURNAL_FOLDER_UUIDS.include?(folder_uuid)
-    log("Classified as journal (folder: #{folder_uuid}, label: #{folder_info[:folder_label].inspect}): #{File.basename(filename)}")
     @recording_kind_cache[cache_key] = RecordingKind::JOURNAL
     return RecordingKind::JOURNAL
   end
@@ -677,6 +654,223 @@ def extract_daily_themes(date_dir)
 end
 
 #######################################
+# THEMES FILE MANAGEMENT
+#######################################
+
+# Write extracted themes to themes.txt for a journal day
+# Returns true if themes were written, false if no summary exists or extraction failed
+def write_daily_themes_file(date_dir)
+  themes_file = File.join(date_dir, 'themes.txt')
+  themes = extract_daily_themes(date_dir)
+  
+  if themes.nil? || themes.empty?
+    return false
+  end
+  
+  File.write(themes_file, themes.strip + "\n")
+  log("Themes written: #{File.join(File.basename(date_dir), 'themes.txt')}")
+  true
+end
+
+# Rebuild journals/index.md from all themes.txt files (no LLM call)
+def rebuild_journals_index_from_themes!
+  log('Rebuilding journals index from themes.txt files...')
+  
+  entries = {}  # { "YYYY-MM-DD" => "themes..." }
+  
+  Dir.glob(File.join(JOURNALS_ROOT, '*', 'themes.txt')).each do |themes_file|
+    date_str = File.basename(File.dirname(themes_file))
+    next unless valid_date_key?(date_str)
+    
+    themes = File.read(themes_file).strip
+    next if themes.empty?
+    
+    entries[date_str] = themes
+  end
+  
+  if entries.empty?
+    log('No themes.txt files found, index not updated')
+    return false
+  end
+  
+  content = render_index_markdown(entries)
+  File.write(JOURNALS_INDEX_FILE, content, mode: 'w:UTF-8')
+  
+  log("Journals index rebuilt with #{entries.size} entries")
+  true
+end
+
+#######################################
+# DIRTY CHECKS (for derived artifacts)
+#######################################
+
+# Check if journal summary needs rebuild
+# Dirty if: missing OR older than newest transcript in that day
+def journal_summary_dirty?(date_dir)
+  summary_path = File.join(date_dir, 'summary.md')
+  return true unless File.exist?(summary_path)
+  
+  transcripts = Dir.glob(File.join(date_dir, 'recordings', '*', 'transcript.txt'))
+  return false if transcripts.empty?
+  
+  newest_transcript_mtime = transcripts.map { |t| File.mtime(t) }.max
+  File.mtime(summary_path) < newest_transcript_mtime
+end
+
+# Check if themes.txt needs rebuild
+# Dirty if: missing OR older than summary.md
+def themes_dirty?(date_dir)
+  themes_path = File.join(date_dir, 'themes.txt')
+  summary_path = File.join(date_dir, 'summary.md')
+  
+  return false unless File.exist?(summary_path)
+  return true unless File.exist?(themes_path)
+  
+  File.mtime(themes_path) < File.mtime(summary_path)
+end
+
+# Check if journals index needs rebuild
+# Dirty if: missing OR older than newest themes.txt
+def journals_index_dirty?
+  return true unless File.exist?(JOURNALS_INDEX_FILE)
+  
+  themes_files = Dir.glob(File.join(JOURNALS_ROOT, '*', 'themes.txt'))
+  return false if themes_files.empty?
+  
+  newest_themes_mtime = themes_files.map { |t| File.mtime(t) }.max
+  File.mtime(JOURNALS_INDEX_FILE) < newest_themes_mtime
+end
+
+# Check if discussion summary needs rebuild
+# Dirty if: missing OR older than max(transcript.txt, diarization.txt if present)
+def discussion_summary_dirty?(discussion_dir)
+  summary_path = File.join(discussion_dir, 'summary.md')
+  transcript_path = File.join(discussion_dir, 'transcript.txt')
+  diarization_path = File.join(discussion_dir, 'diarization.txt')
+  
+  return false unless File.exist?(transcript_path)
+  return true unless File.exist?(summary_path)
+  
+  input_mtimes = [File.mtime(transcript_path)]
+  input_mtimes << File.mtime(diarization_path) if File.exist?(diarization_path)
+  
+  File.mtime(summary_path) < input_mtimes.max
+end
+
+#######################################
+# ENSURE TRANSCRIPT (with fallback audio sources)
+#######################################
+
+# Ensure transcript exists, using first available audio source
+# audio_candidates is an ordered list of paths to try (e.g., [inbox_m4a, archived_opus])
+# Returns true if transcript exists (or was successfully created), false on failure
+def ensure_transcript(transcript_path, audio_candidates, is_discussion: false)
+  # Only ensure existence; do not rebuild based on mtimes.
+  return true if File.exist?(transcript_path)
+  
+  # Find first available audio source
+  audio_source = audio_candidates.find { |p| File.exist?(p) }
+  
+  if audio_source.nil?
+    log_error("No audio source available for transcript: #{transcript_path}")
+    return false
+  end
+  
+  # Create output directory if needed
+  FileUtils.mkdir_p(File.dirname(transcript_path))
+  
+  # Transcribe
+  output_dir = File.dirname(transcript_path)
+  if is_discussion
+    transcribe_discussion(audio_source, output_dir)
+  else
+    transcribe_recording(audio_source, output_dir)
+  end
+end
+
+#######################################
+# BUILD ALL DERIVED ARTIFACTS
+#######################################
+
+# Discover all journal day directories that have at least one recording
+def discover_journal_days
+  Dir.glob(File.join(JOURNALS_ROOT, '*')).select do |dir|
+    File.directory?(dir) &&
+      valid_date_key?(File.basename(dir)) &&
+      !Dir.glob(File.join(dir, 'recordings', '*', 'transcript.txt')).empty?
+  end
+end
+
+# Discover all discussion directories that have a transcript
+def discover_discussions
+  Dir.glob(File.join(DISCUSSIONS_ROOT, '*', '*')).select do |dir|
+    File.directory?(dir) && File.exist?(File.join(dir, 'transcript.txt'))
+  end
+end
+
+# Main build pass: ensure all derived artifacts are up-to-date
+# This is the single mechanism for regeneration (no ad-hoc repair passes)
+def build_all_derived_artifacts
+  log('Building derived artifacts...')
+  
+  index_dirty = false
+  
+  # Process journal days
+  discover_journal_days.each do |date_dir|
+    date_str = File.basename(date_dir)
+    
+    # Ensure transcripts are up-to-date (rebuild from opus if stale)
+    Dir.glob(File.join(date_dir, 'recordings', '*')).each do |rec_dir|
+      next unless File.directory?(rec_dir)
+      
+      transcript_path = File.join(rec_dir, 'transcript.txt')
+      audio_opus_path = File.join(rec_dir, 'audio.opus')
+      
+      ensure_transcript(transcript_path, [audio_opus_path], is_discussion: false)
+    end
+    
+    # Check and rebuild summary if dirty
+    if journal_summary_dirty?(date_dir)
+      log("Summary dirty for #{date_str}, rebuilding...")
+      if generate_daily_summary(date_dir)
+        index_dirty = true
+      end
+    end
+    
+    # Check and rebuild themes if dirty
+    if themes_dirty?(date_dir)
+      log("Themes dirty for #{date_str}, rebuilding...")
+      if write_daily_themes_file(date_dir)
+        index_dirty = true
+      end
+    end
+  end
+  
+  # Rebuild index if any themes changed or if index is stale
+  if index_dirty || journals_index_dirty?
+    rebuild_journals_index_from_themes!
+  end
+  
+  # Process discussions
+  discover_discussions.each do |discussion_dir|
+    # Ensure transcript is up-to-date
+    transcript_path = File.join(discussion_dir, 'transcript.txt')
+    audio_opus_path = File.join(discussion_dir, 'audio.opus')
+    
+    ensure_transcript(transcript_path, [audio_opus_path], is_discussion: true)
+    
+    # Check and rebuild summary if dirty
+    if discussion_summary_dirty?(discussion_dir)
+      log("Discussion summary dirty for #{File.basename(discussion_dir)}, rebuilding...")
+      generate_discussion_summary(discussion_dir)
+    end
+  end
+  
+  log('Derived artifacts build complete')
+  true
+end
+
+#######################################
 # INDEX MANAGEMENT
 #######################################
 
@@ -688,87 +882,11 @@ def valid_date_key?(s)
   [0, 1, 2, 3, 5, 6, 8, 9].all? { |i| digits.include?(s[i]) }
 end
 
-def parse_index_line(raw_line)
-  s = sanitize_utf8(raw_line).strip
-  return nil if s.empty?
-
-  # Accept either:
-  # - "**YYYY-MM-DD**: themes"
-  # - "YYYY-MM-DD: themes"
-  if s.start_with?('**') && s.length >= 14 && s[12, 2] == '**'
-    date_str = s[2, 10].to_s
-    rest = s[14..].to_s.lstrip
-  else
-    date_str = s[0, 10].to_s
-    rest = s[10..].to_s
-  end
-
-  return nil unless valid_date_key?(date_str)
-
-  rest = rest.lstrip
-  return nil unless rest.start_with?(':')
-
-  themes = rest[1..].to_s.strip
-  [date_str, themes]
-end
-
 def render_index_markdown(entries)
   entries.keys.sort.map do |date_str|
     themes = sanitize_utf8(entries[date_str]).strip
     "**#{date_str}**: #{themes}"
   end.join("\n\n") + "\n"
-end
-
-def update_index(date_str, themes)
-  log("Updating index for: #{date_str}")
-  
-  FileUtils.touch(JOURNALS_INDEX_FILE)
-
-  entries = {}     # { "YYYY-MM-DD" => "themes..." }
-  other_lines = [] # Preserve any non-entry lines (e.g., a header)
-
-  File.open(JOURNALS_INDEX_FILE, 'r:bom|utf-8').each_line do |line|
-    clean = sanitize_utf8(line)
-    parsed = parse_index_line(clean)
-    if parsed
-      d, t = parsed
-      entries[d] = t
-    else
-      other_lines << clean.rstrip
-    end
-  end
-
-  entries[date_str] = sanitize_utf8(themes).strip
-
-  parts = []
-  preserved = other_lines.reject { |l| l.strip.empty? }.join("\n")
-  parts << preserved unless preserved.empty?
-  parts << render_index_markdown(entries).strip
-
-  File.write(JOURNALS_INDEX_FILE, parts.join("\n\n") + "\n", mode: 'w:UTF-8')
-  
-  log("Index updated for #{date_str}")
-end
-
-def regenerate_summary_and_index_for_date(date_str)
-  date_dir = journal_date_dir(date_str)
-  
-  unless Dir.exist?(date_dir)
-    log_error("Date directory not found: #{date_dir}")
-    return false
-  end
-  
-  ok = generate_daily_summary(date_dir)
-  return false unless ok
-
-  themes = extract_daily_themes(date_dir)
-  if themes && !themes.empty?
-    update_index(date_str, themes)
-  else
-    log("No themes extracted for #{date_str}, index not updated")
-  end
-
-  true
 end
 
 #######################################
@@ -826,9 +944,6 @@ def copy_new_recordings
 end
 
 def process_recordings
-  touched_journal_dates = []  # Only journals get daily rollups
-  processed_discussions = []  # Track discussions for per-item summaries
-  
   # Check if inbox exists
   unless Dir.exist?(INBOX_DIR)
     log_error("Inbox directory not found: #{INBOX_DIR}")
@@ -864,32 +979,26 @@ def process_recordings
     # Check if already fully processed
     if recording_already_processed?(kind, date_str, uuid, time_str)
       log("Already processed: #{File.basename(memo)}")
+      FileUtils.rm_f(memo)
       next
     end
     
     # Create output directory
     FileUtils.mkdir_p(output_dir)
     
-    # Transcribe (with diarization for discussions)
-    unless File.exist?(File.join(output_dir, 'transcript.txt'))
-      if kind == RecordingKind::DISCUSSION
-        next unless transcribe_discussion(memo, output_dir)
-      else
-        next unless transcribe_recording(memo, output_dir)
-      end
+    # Transcribe from inbox .m4a (best-quality path)
+    # Use ensure_transcript with inbox .m4a as primary, archived opus as fallback
+    transcript_path = File.join(output_dir, 'transcript.txt')
+    audio_opus_path = File.join(output_dir, 'audio.opus')
+    is_discussion = (kind == RecordingKind::DISCUSSION)
+    
+    unless ensure_transcript(transcript_path, [memo, audio_opus_path], is_discussion: is_discussion)
+      next
     end
     
     # Archive audio if needed
-    unless File.exist?(File.join(output_dir, 'audio.opus'))
-      next unless archive_audio(memo, File.join(output_dir, 'audio.opus'))
-    end
-    
-    # Track based on kind
-    case kind
-    when RecordingKind::JOURNAL
-      touched_journal_dates << date_str unless touched_journal_dates.include?(date_str)
-    when RecordingKind::DISCUSSION
-      processed_discussions << output_dir
+    unless File.exist?(audio_opus_path)
+      next unless archive_audio(memo, audio_opus_path)
     end
     
     # Delete inbox copy after successful processing
@@ -897,30 +1006,12 @@ def process_recordings
     log("Processed and removed from inbox: #{File.basename(memo)}")
   end
   
-  # Generate per-discussion summaries
-  processed_discussions.each do |discussion_dir|
-    generate_discussion_summary(discussion_dir)
-  end
-  
-  # Generate daily summaries, themes, and update index for journals only
-  touched_journal_dates.each do |date_str|
-    date_dir = journal_date_dir(date_str)
-    
-    # Generate summary
-    next unless generate_daily_summary(date_dir)
-    
-    # Extract themes
-    themes = extract_daily_themes(date_dir)
-    
-    # Update index
-    update_index(date_str, themes) if themes && !themes.empty?
-  end
-  
+  # Note: Summaries, themes, and index are handled by build_all_derived_artifacts
   true
 end
 
 def main
-  options = parse_cli_options(ARGV)
+  parse_cli_options(ARGV)
 
   init_directories
   
@@ -935,15 +1026,13 @@ def main
 
   exit_code = 1
   begin
-    ok =
-      if options[:regenerate_date] && options[:regenerate_only]
-        regenerate_summary_and_index_for_date(options[:regenerate_date])
-      else
-        run_ok = copy_new_recordings
-        run_ok &&= process_recordings
-        run_ok &&= regenerate_summary_and_index_for_date(options[:regenerate_date]) if options[:regenerate_date]
-        run_ok
-      end
+    # Ingest new recordings from Voice Memos
+    ok = copy_new_recordings
+    ok &&= process_recordings
+    
+    # Build/rebuild all derived artifacts (summaries, themes, index)
+    # This handles both newly processed recordings and any stale/missing artifacts
+    ok &&= build_all_derived_artifacts
 
     exit_code = ok ? 0 : 1
   rescue StandardError => e
