@@ -499,6 +499,35 @@ def sanitize_utf8(str)
   s.delete("\u0000")
 end
 
+def clamp(min_value, max_value, value)
+  [[value, min_value].max, max_value].min
+end
+
+def word_count_for(text)
+  clean = sanitize_utf8(text)
+  # Count "word-like" tokens. Keep it stable across punctuation/dictation artifacts.
+  clean.scan(/[[:alpha:]][[:alpha:]'\-]*/).length
+end
+
+def summary_budgets_for_word_count(word_count)
+  wc = word_count.to_i
+  themes_budget = clamp(2, 12, (wc / 350.0).round)
+  bullets_budget = clamp(8, 80, (wc / 80.0).round)
+  { word_count: wc, themes_budget: themes_budget, bullets_budget: bullets_budget }
+end
+
+def metrics_header_for(text_for_count)
+  budgets = summary_budgets_for_word_count(word_count_for(text_for_count))
+  <<~HDR
+    METRICS
+    WORD_COUNT: #{budgets[:word_count]}
+    THEMES_BUDGET: #{budgets[:themes_budget]}
+    TOTAL_BULLETS_BUDGET: #{budgets[:bullets_budget]}
+    END_METRICS
+
+  HDR
+end
+
 def call_llm(system_prompt, user_content)
   clean_system = sanitize_utf8(system_prompt)
   clean_user   = sanitize_utf8(user_content)
@@ -545,44 +574,31 @@ end
 # SUMMARIZATION
 #######################################
 
-# Gather all journal transcripts for a date
-def gather_journal_transcripts(date_str)
-  date_dir = journal_date_dir(date_str)
-  return [] unless Dir.exist?(date_dir)
-  
-  Dir.glob(File.join(date_dir, 'recordings', '*', 'transcript.txt'))
-end
+# Generate a summary for a single journal recording (per transcript)
+def generate_journal_recording_summary(rec_dir)
+  summary_file = File.join(rec_dir, 'summary.md')
+  transcript_file = File.join(rec_dir, 'transcript.txt')
 
-def generate_daily_summary(date_dir)
-  date_str = File.basename(date_dir)
-  summary_file = File.join(date_dir, 'summary.md')
-  
-  log("Generating summary for: #{date_str}")
-  
-  system_prompt = File.read(SUMMARY_PROMPT_FILE)
-  
-  # Gather transcripts from both new and legacy journal paths
-  transcripts = gather_journal_transcripts(date_str)
-  
-  if transcripts.empty?
-    log("No transcripts found for #{date_str}, skipping summary")
-    return true
-  end
-  
-  combined_input = transcripts.each_with_index.map do |transcript, idx|
-    content = File.read(transcript)
-    "--- Recording #{idx + 1} ---\n#{content}"
-  end.join("\n\n")
-  
-  summary = call_llm(system_prompt, combined_input)
-  
-  if summary.nil? || summary.empty?
-    log_error("Failed to generate summary for #{date_str}")
+  unless File.exist?(transcript_file)
+    log("No transcript found in #{rec_dir}, skipping summary")
     return false
   end
-  
+
+  log("Generating journal summary for: #{File.basename(rec_dir)}")
+
+  system_prompt = File.read(SUMMARY_PROMPT_FILE)
+  transcript_content = File.read(transcript_file)
+
+  user_input = metrics_header_for(transcript_content) + transcript_content
+  summary = call_llm(system_prompt, user_input)
+
+  if summary.nil? || summary.empty?
+    log_error("Failed to generate journal summary for #{File.basename(rec_dir)}")
+    return false
+  end
+
   File.write(summary_file, summary)
-  log("Summary written: summary.md")
+  log("Journal summary written: #{File.join(File.basename(rec_dir), 'summary.md')}")
   true
 end
 
@@ -605,12 +621,14 @@ def generate_discussion_summary(discussion_dir)
   # Build input: transcript + optional diarization context
   transcript_content = File.read(transcript_file)
   
-  user_input = if File.exist?(diarization_file)
+  user_input_body = if File.exist?(diarization_file)
     diarization_content = File.read(diarization_file)
     "--- Transcript ---\n#{transcript_content}\n\n--- Diarization/Timestamps ---\n#{diarization_content}"
   else
     transcript_content
   end
+
+  user_input = metrics_header_for(transcript_content) + user_input_body
   
   summary = call_llm(system_prompt, user_input)
   
@@ -630,19 +648,22 @@ end
 
 def extract_daily_themes(date_dir)
   date_str = File.basename(date_dir)
-  summary_file = File.join(date_dir, 'summary.md')
-  
-  unless File.exist?(summary_file)
-    log("No summary found for #{date_str}, skipping theme extraction")
+
+  summary_files = Dir.glob(File.join(date_dir, 'recordings', '*', 'summary.md')).sort
+  if summary_files.empty?
+    log("No recording summaries found for #{date_str}, skipping theme extraction")
     return nil
   end
-  
+
   log("Extracting themes for: #{date_str}")
-  
+
   system_prompt = File.read(THEMES_PROMPT_FILE)
-  summary_content = File.read(summary_file)
-  
-  themes = call_llm(system_prompt, summary_content)
+  combined_summaries = summary_files.each_with_index.map do |path, idx|
+    content = File.read(path)
+    "--- Recording #{idx + 1} ---\n#{content}"
+  end.join("\n\n")
+
+  themes = call_llm(system_prompt, combined_summaries)
   
   if themes.nil? || themes.empty?
     log_error("Failed to extract themes for #{date_str}")
@@ -704,29 +725,30 @@ end
 # DIRTY CHECKS (for derived artifacts)
 #######################################
 
-# Check if journal summary needs rebuild
-# Dirty if: missing OR older than newest transcript in that day
-def journal_summary_dirty?(date_dir)
-  summary_path = File.join(date_dir, 'summary.md')
+# Check if a journal recording summary needs rebuild
+# Dirty if: transcript exists AND (summary missing OR older than transcript)
+def journal_recording_summary_dirty?(rec_dir)
+  transcript_path = File.join(rec_dir, 'transcript.txt')
+  summary_path = File.join(rec_dir, 'summary.md')
+
+  return false unless File.exist?(transcript_path)
   return true unless File.exist?(summary_path)
-  
-  transcripts = Dir.glob(File.join(date_dir, 'recordings', '*', 'transcript.txt'))
-  return false if transcripts.empty?
-  
-  newest_transcript_mtime = transcripts.map { |t| File.mtime(t) }.max
-  File.mtime(summary_path) < newest_transcript_mtime
+
+  File.mtime(summary_path) < File.mtime(transcript_path)
 end
 
 # Check if themes.txt needs rebuild
-# Dirty if: missing OR older than summary.md
+# Dirty if: missing OR older than newest recording summary in that day
 def themes_dirty?(date_dir)
   themes_path = File.join(date_dir, 'themes.txt')
-  summary_path = File.join(date_dir, 'summary.md')
-  
-  return false unless File.exist?(summary_path)
+
+  summary_files = Dir.glob(File.join(date_dir, 'recordings', '*', 'summary.md'))
+  return false if summary_files.empty?
+
   return true unless File.exist?(themes_path)
-  
-  File.mtime(themes_path) < File.mtime(summary_path)
+
+  newest_summary_mtime = summary_files.map { |p| File.mtime(p) }.max
+  File.mtime(themes_path) < newest_summary_mtime
 end
 
 # Check if journals index needs rebuild
@@ -827,13 +849,11 @@ def build_all_derived_artifacts
       audio_opus_path = File.join(rec_dir, 'audio.opus')
       
       ensure_transcript(transcript_path, [audio_opus_path], is_discussion: false)
-    end
-    
-    # Check and rebuild summary if dirty
-    if journal_summary_dirty?(date_dir)
-      log("Summary dirty for #{date_str}, rebuilding...")
-      if generate_daily_summary(date_dir)
-        index_dirty = true
+
+      # Per-recording journal summary
+      if journal_recording_summary_dirty?(rec_dir)
+        log("Journal summary dirty for #{date_str}/#{File.basename(rec_dir)}, rebuilding...")
+        generate_journal_recording_summary(rec_dir)
       end
     end
     
