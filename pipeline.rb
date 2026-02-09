@@ -403,13 +403,21 @@ def run_whisper(wav_file, transcript_base, model_path, options = {})
   extra_flags = []
   extra_flags << '-ovtt' if options[:vtt]
   extra_flags << '--tinydiarize' if options[:diarize]
+# tinydiarize inserts turn markers as "special tokens" (e.g., [_BEG_], [_TT_*]).
+  # For LLM summarization, the simplest usable diarization context is to keep these
+  # markers in the VTT/text rather than trying to post-process into speaker IDs.
+  extra_flags << '-ps' if options[:diarize]
+
+  # `-nt/--no-timestamps` changes the timestamp behavior inside whisper.cpp.
+  # When we're generating VTT and/or diarization, keep timestamps enabled.
+  timestamp_flag = (options[:vtt] || options[:diarize]) ? '' : '-nt'
   
   whisper_cmd = <<~CMD
     #{WHISPER} \
       -m "#{model_path}" \
       -f "#{wav_file}" \
       -l en \
-      -nt \
+      #{timestamp_flag} \
       -otxt \
       #{extra_flags.join(' ')} \
       -of "#{transcript_base}"
@@ -451,18 +459,19 @@ def transcribe_discussion(input_file, output_dir)
   # Try with diarization first, fall back to regular transcription
   if File.exist?(WHISPER_TDRZ_MODEL) && run_whisper(temp_wav, transcript_base, WHISPER_TDRZ_MODEL, vtt: true, diarize: true)
     log("Diarization transcription complete: #{File.basename(input_file)}")
+# Keep the raw VTT (including tinydiarize special tokens) as LLM context.
+    vtt_file = "#{transcript_base}.vtt"
+    FileUtils.cp(vtt_file, diarization_file) if File.exist?(vtt_file)
   elsif run_whisper(temp_wav, transcript_base, WHISPER_MODEL, vtt: true)
     log("Transcription complete (diarization unavailable): #{File.basename(input_file)}")
+vtt_file = "#{transcript_base}.vtt"
+    FileUtils.cp(vtt_file, diarization_file) if File.exist?(vtt_file)
   else
     log_error("Transcription failed: #{File.basename(input_file)}")
     FileUtils.rm_f(temp_wav)
     return false
   end
-  
-  # Copy VTT as diarization artifact (has timestamps, and speaker IDs if diarization worked)
-  vtt_file = "#{transcript_base}.vtt"
-  FileUtils.cp(vtt_file, diarization_file) if File.exist?(vtt_file)
-  
+    
   FileUtils.rm_f(temp_wav)
   true
 end
