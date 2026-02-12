@@ -99,8 +99,28 @@ if [[ ! -x "/opt/homebrew/bin/whisper-cli" ]]; then
     missing+=("whisper-cli (brew install whisper-cpp)")
 fi
 
-if [[ ! -f "${HOME}/.local/share/whisper/ggml-small.en.bin" ]]; then
-    missing+=("Whisper model (~/.local/share/whisper/ggml-small.en.bin)")
+if [[ ! -f "${HOME}/.local/share/whisper/ggml-large-v3.bin" ]]; then
+    missing+=("Whisper model (~/.local/share/whisper/ggml-large-v3.bin)")
+fi
+
+# VAD model (Silero) for --vad
+WHISPER_SHARE_DIR="${HOME}/.local/share/whisper"
+VAD_MODEL_V62="${WHISPER_SHARE_DIR}/ggml-silero-v6.2.0.bin"
+
+if [[ ! -f "${VAD_MODEL_V62}" ]]; then
+    echo "   VAD model missing; downloading Silero VAD (ggml-silero-v6.2.0.bin)..."
+    mkdir -p "${WHISPER_SHARE_DIR}"
+    TMP_VAD="$(mktemp)"
+    if command -v curl >/dev/null 2>&1 && \
+       curl -L --fail --retry 3 --retry-delay 1 \
+         -o "${TMP_VAD}" \
+         "https://huggingface.co/ggml-org/whisper-vad/resolve/main/ggml-silero-v6.2.0.bin?download=true"; then
+        mv "${TMP_VAD}" "${VAD_MODEL_V62}"
+        echo "   Downloaded: ${VAD_MODEL_V62}"
+    else
+        rm -f "${TMP_VAD}" || true
+        missing+=("VAD model (~/.local/share/whisper/ggml-silero-v6.2.0.bin) for --vad (download failed)")
+    fi
 fi
 
 # Optional: tinydiarize model for diarization support

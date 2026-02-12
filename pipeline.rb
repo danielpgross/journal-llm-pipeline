@@ -65,9 +65,24 @@ DISCUSSION_SUMMARY_PROMPT_FILE = File.join(SCRIPT_DIR, 'prompts', 'discussion_su
 # Tools
 FFMPEG       = '/opt/homebrew/bin/ffmpeg'
 WHISPER      = '/opt/homebrew/bin/whisper-cli'
-WHISPER_MODEL = File.expand_path('~/.local/share/whisper/ggml-small.en.bin')
+WHISPER_MODEL = File.expand_path('~/.local/share/whisper/ggml-large-v3.bin')
 # Tinydiarize model (required for `--tinydiarize`)
 WHISPER_TDRZ_MODEL = File.expand_path('~/.local/share/whisper/ggml-small.en-tdrz.bin')
+
+# VAD (Voice Activity Detection) helps avoid repetition during long silences.
+# `whisper-cli --vad` requires a separate Silero VAD model file.
+WHISPER_VAD_ENABLED = true
+WHISPER_VAD_MODEL = File.expand_path('~/.local/share/whisper/ggml-silero-v6.2.0.bin')
+WHISPER_VAD_THRESHOLD = 0.35
+WHISPER_VAD_MIN_SPEECH_DURATION_MS = 100
+WHISPER_VAD_MIN_SILENCE_DURATION_MS = 1000
+WHISPER_VAD_SPEECH_PAD_MS = 500
+WHISPER_VAD_SAMPLES_OVERLAP = 0.20
+
+# Decoder knobs: reduce repetition loops on ambiguous audio.
+WHISPER_MAX_CONTEXT = 128
+WHISPER_ENTROPY_THOLD = 2.8
+WHISPER_NO_SPEECH_THOLD = 0.30
 
 # LM Studio API (OpenAI-compatible)
 LLM_API_URL = 'http://localhost:1234/v1/chat/completions'
@@ -400,6 +415,29 @@ end
 #   :diarize - attempt tinydiarize (default: false; requires a tdrz model)
 # Returns true on success, false on failure
 def run_whisper(wav_file, transcript_base, model_path, options = {})
+  unless File.exist?(model_path)
+    log_error("Whisper model not found: #{model_path}")
+    return false
+  end
+
+  vad_flags = []
+  if WHISPER_VAD_ENABLED
+    unless File.exist?(WHISPER_VAD_MODEL)
+      log_error("VAD enabled but VAD model not found: #{WHISPER_VAD_MODEL}")
+      return false
+    end
+
+    vad_flags = [
+      '--vad',
+      '--vad-model', "\"#{WHISPER_VAD_MODEL}\"",
+      '--vad-threshold', WHISPER_VAD_THRESHOLD.to_s,
+      '--vad-min-speech-duration-ms', WHISPER_VAD_MIN_SPEECH_DURATION_MS.to_s,
+      '--vad-min-silence-duration-ms', WHISPER_VAD_MIN_SILENCE_DURATION_MS.to_s,
+      '--vad-speech-pad-ms', WHISPER_VAD_SPEECH_PAD_MS.to_s,
+      '--vad-samples-overlap', WHISPER_VAD_SAMPLES_OVERLAP.to_s
+    ]
+  end
+
   extra_flags = []
   extra_flags << '-ovtt' if options[:vtt]
   extra_flags << '--tinydiarize' if options[:diarize]
@@ -417,7 +455,11 @@ def run_whisper(wav_file, transcript_base, model_path, options = {})
       -m "#{model_path}" \
       -f "#{wav_file}" \
       -l en \
+      --max-context #{WHISPER_MAX_CONTEXT} \
+      --entropy-thold #{WHISPER_ENTROPY_THOLD} \
+      --no-speech-thold #{WHISPER_NO_SPEECH_THOLD} \
       #{timestamp_flag} \
+      #{vad_flags.join(' ')} \
       -otxt \
       #{extra_flags.join(' ')} \
       -of "#{transcript_base}"

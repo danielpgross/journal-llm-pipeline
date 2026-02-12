@@ -23,7 +23,7 @@ Build a **fully local, unattended macOS pipeline** that:
 
 * Platform: **macOS (Apple Silicon)**
 * Pipeline language: **Ruby (primary)** + **Zsh (minimal wrapper)**
-* ASR: **whisper-cpp (`whisper-cli`) + `ggml-small.en.bin`**
+* ASR: **whisper-cpp (`whisper-cli`) + `ggml-large-v3.bin` + Silero VAD**
 * LLM: **Qwen3 MoE via LM Studio (OpenAI-compatible API)**
 * Audio codec: **Opus**
 * Language scope: **English only**
@@ -253,9 +253,14 @@ Purpose:
 
 # 2) Transcribe
 /opt/homebrew/bin/whisper-cli \
-  -m models/ggml-small.en.bin \
+  -m models/ggml-large-v3.bin \
   -f __input.wav \
   -l en \
+  --max-context 64 \
+  --entropy-thold 2.8 \
+  --vad --vad-model models/ggml-silero-v6.2.0.bin \
+  --vad-min-silence-duration-ms 500 \
+  --vad-speech-pad-ms 150 \
   -nt \
   -otxt \
   -of <recording_dir>/transcript

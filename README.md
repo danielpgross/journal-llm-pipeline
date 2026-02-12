@@ -39,7 +39,8 @@ If you want the full design notes, see `plan.md`.
 - **Homebrew tools**
   - `ffmpeg` (`/opt/homebrew/bin/ffmpeg`)
   - `whisper-cli` from `whisper-cpp` (`/opt/homebrew/bin/whisper-cli`)
-- **Whisper model** at: `~/.local/share/whisper/ggml-small.en.bin`
+- **Whisper model** at: `~/.local/share/whisper/ggml-large-v3.bin`
+- **VAD model** (Silero) at: `~/.local/share/whisper/ggml-silero-v6.2.0.bin` (used by `whisper-cli --vad`)
 - **Ruby** at: `~/.rubies/ruby-current/bin/ruby`
 - **LM Studio** running an OpenAI-compatible server at:
   - `http://localhost:1234/v1/chat/completions`
@@ -199,7 +200,8 @@ Environment variables:
 - **Missing tools / model**: `install.sh` prints dependency checks; `pipeline.rb` expects:
   - `ffmpeg` at `/opt/homebrew/bin/ffmpeg`
   - `whisper-cli` at `/opt/homebrew/bin/whisper-cli`
-  - Whisper model at `~/.local/share/whisper/ggml-small.en.bin`
+  - Whisper model at `~/.local/share/whisper/ggml-large-v3.bin`
+  - VAD model at `~/.local/share/whisper/ggml-silero-v6.2.0.bin`
 - **Pipeline says it’s already running**: delete the stale lockfile after confirming nothing is running:  
   `~/Library/Application Support/VoiceNotesPipeline/state/lockfile`
 - **LLM failures**: ensure LM Studio server is reachable at `http://localhost:1234` and the configured model name in `pipeline.rb` matches what LM Studio exposes.
