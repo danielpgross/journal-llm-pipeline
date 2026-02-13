@@ -75,6 +75,23 @@ mkdir -p "${WORKSPACE}/state"
 mkdir -p "${WORKSPACE}/logs"
 mkdir -p "${WORKSPACE}/tmp"
 
+# Optional, private LLM context (not stored in repo)
+GLOBAL_CONTEXT_FILE="${WORKSPACE}/global_context.txt"
+if [[ ! -f "${GLOBAL_CONTEXT_FILE}" ]]; then
+    cat > "${GLOBAL_CONTEXT_FILE}" <<'EOF'
+# Optional private global context for summarization (NOT checked into git).
+#
+# Add stable background details about the journaler to help the LLM interpret references.
+# Keep it short; update as your life changes.
+#
+# Example:
+# Name: ...
+# Location: ...
+# Family: ...
+# Job: ...
+EOF
+fi
+
 # 4b. Link pipeline source (so the app can find pipeline.rb)
 echo "   Linking pipeline source..."
 PIPELINE_LINK="${WORKSPACE}/pipeline"

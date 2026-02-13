@@ -62,6 +62,10 @@ SUMMARY_PROMPT_FILE = File.join(SCRIPT_DIR, 'prompts', 'summary_system.txt')
 THEMES_PROMPT_FILE  = File.join(SCRIPT_DIR, 'prompts', 'themes_system.txt')
 DISCUSSION_SUMMARY_PROMPT_FILE = File.join(SCRIPT_DIR, 'prompts', 'discussion_summary_system.txt')
 
+# Optional, private "global context" that is prepended to system prompts.
+# This file lives OUTSIDE the repo for privacy (so it is never committed).
+GLOBAL_CONTEXT_FILE = File.join(WORKSPACE_DIR, 'global_context.txt')
+
 # Tools
 FFMPEG       = '/opt/homebrew/bin/ffmpeg'
 WHISPER      = '/opt/homebrew/bin/whisper-cli'
@@ -550,6 +554,28 @@ def sanitize_utf8(str)
   s.delete("\u0000")
 end
 
+def global_context_preamble
+  return @global_context_preamble if defined?(@global_context_preamble)
+
+  @global_context_preamble = nil
+  return nil unless File.exist?(GLOBAL_CONTEXT_FILE)
+
+  content = sanitize_utf8(File.read(GLOBAL_CONTEXT_FILE)).strip
+  return nil if content.empty?
+
+  log("Global context enabled: file=#{GLOBAL_CONTEXT_FILE}, bytes=#{content.bytesize}")
+
+  # Use the file contents verbatim (the file can include its own header/instructions).
+  @global_context_preamble = content
+end
+
+def read_system_prompt_with_global_context(prompt_file)
+  base = sanitize_utf8(File.read(prompt_file)).strip
+  gc = global_context_preamble
+  return base if gc.nil? || gc.empty?
+  "#{gc}\n\n#{base}"
+end
+
 def clamp(min_value, max_value, value)
   [[value, min_value].max, max_value].min
 end
@@ -637,7 +663,7 @@ def generate_journal_recording_summary(rec_dir)
 
   log("Generating journal summary for: #{File.basename(rec_dir)}")
 
-  system_prompt = File.read(SUMMARY_PROMPT_FILE)
+  system_prompt = read_system_prompt_with_global_context(SUMMARY_PROMPT_FILE)
   transcript_content = File.read(transcript_file)
 
   user_input = metrics_header_for(transcript_content) + transcript_content
@@ -667,7 +693,7 @@ def generate_discussion_summary(discussion_dir)
   
   log("Generating discussion summary for: #{File.basename(discussion_dir)}")
   
-  system_prompt = File.read(DISCUSSION_SUMMARY_PROMPT_FILE)
+  system_prompt = read_system_prompt_with_global_context(DISCUSSION_SUMMARY_PROMPT_FILE)
   
   # Build input: transcript + optional diarization context
   transcript_content = File.read(transcript_file)
@@ -708,7 +734,7 @@ def extract_daily_themes(date_dir)
 
   log("Extracting themes for: #{date_str}")
 
-  system_prompt = File.read(THEMES_PROMPT_FILE)
+  system_prompt = read_system_prompt_with_global_context(THEMES_PROMPT_FILE)
   combined_summaries = summary_files.each_with_index.map do |path, idx|
     content = File.read(path)
     "--- Recording #{idx + 1} ---\n#{content}"

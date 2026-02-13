@@ -193,6 +193,20 @@ Environment variables:
 - `prompts/themes_system.txt` controls theme extraction (expected to return a single comma-separated line)
 - `prompts/discussion_summary_system.txt` controls per-discussion summary generation
 
+### Optional private global context
+
+If you want the LLM to have stable background context about the journaler (name, family, job, location, etc.), create:
+
+- `~/Library/Application Support/VoiceNotesPipeline/global_context.txt`
+
+This file is **optional**. If present and non-empty, it is **prepended to the system prompt** for:
+
+- journal summaries
+- discussion summaries
+- theme extraction
+
+This file lives outside the repo, so it should not be committed to VCS.
+
 ## Troubleshooting
 
 - **No permission to read Voice Memos**: Full Disk Access must be granted to the installed app bundle at `~/Library/Application Support/VoiceNotesPipeline.app` (not the copy in your repo).
