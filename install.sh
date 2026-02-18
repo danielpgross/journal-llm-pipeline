@@ -112,39 +112,6 @@ if [[ ! -x "/opt/homebrew/bin/ffmpeg" ]]; then
     missing+=("ffmpeg (brew install ffmpeg)")
 fi
 
-if [[ ! -x "/opt/homebrew/bin/whisper-cli" ]]; then
-    missing+=("whisper-cli (brew install whisper-cpp)")
-fi
-
-if [[ ! -f "${HOME}/.local/share/whisper/ggml-large-v3.bin" ]]; then
-    missing+=("Whisper model (~/.local/share/whisper/ggml-large-v3.bin)")
-fi
-
-# VAD model (Silero) for --vad
-WHISPER_SHARE_DIR="${HOME}/.local/share/whisper"
-VAD_MODEL_V62="${WHISPER_SHARE_DIR}/ggml-silero-v6.2.0.bin"
-
-if [[ ! -f "${VAD_MODEL_V62}" ]]; then
-    echo "   VAD model missing; downloading Silero VAD (ggml-silero-v6.2.0.bin)..."
-    mkdir -p "${WHISPER_SHARE_DIR}"
-    TMP_VAD="$(mktemp)"
-    if command -v curl >/dev/null 2>&1 && \
-       curl -L --fail --retry 3 --retry-delay 1 \
-         -o "${TMP_VAD}" \
-         "https://huggingface.co/ggml-org/whisper-vad/resolve/main/ggml-silero-v6.2.0.bin?download=true"; then
-        mv "${TMP_VAD}" "${VAD_MODEL_V62}"
-        echo "   Downloaded: ${VAD_MODEL_V62}"
-    else
-        rm -f "${TMP_VAD}" || true
-        missing+=("VAD model (~/.local/share/whisper/ggml-silero-v6.2.0.bin) for --vad (download failed)")
-    fi
-fi
-
-# Optional: tinydiarize model for diarization support
-if [[ ! -f "${HOME}/.local/share/whisper/ggml-small.en-tdrz.bin" ]]; then
-    missing+=("Diarization model (~/.local/share/whisper/ggml-small.en-tdrz.bin) for --tinydiarize")
-fi
-
 if [[ ${#missing[@]} -gt 0 ]]; then
     echo "   Missing dependencies:"
     for dep in "${missing[@]}"; do
@@ -165,15 +132,23 @@ echo "   → Add ${HOME}/Library/Application Support/VoiceNotesPipeline.app"
 echo
 echo "2. Grant iCloud Drive access (should be automatic after first run)"
 echo
-echo "3. Ensure LM Studio is running with the Qwen model loaded"
+echo "3. Set up MacWhisper Pro:"
+echo "   - Configure a Watch Folder (e.g. ~/Documents/MacWhisper/watch)"
+echo "   - Enable Auto-Transcribe"
+echo "   - Add two Transcript (.txt) export formats:"
+echo "     1. Grouping = None    (journals — exported as {name}.txt)"
+echo "     2. Grouping = People  (discussions — exported as {name} (1).txt)"
+echo "   - Set MACWHISPER_WATCH_DIR env var to match the Watch Folder path"
+echo
+echo "4. Ensure LM Studio is running with the Qwen model loaded"
 echo "   API endpoint: http://localhost:1234/v1/chat/completions"
 echo
-echo "4. Load the LaunchAgent to enable scheduled runs:"
+echo "5. Load the LaunchAgent to enable scheduled runs:"
 echo "   launchctl bootstrap \"gui/$(id -u)\" \"$HOME/Library/LaunchAgents/${PLIST_NAME}\""
 echo
-echo "5. To test manually:"
+echo "6. To test manually:"
 echo "   ${HOME}/Library/Application Support/VoiceNotesPipeline.app/Contents/MacOS/VoiceNotesPipeline"
 echo
-echo "6. To run just the Ruby pipeline (for testing):"
+echo "7. To run just the Ruby pipeline (for testing):"
 echo "   ${SCRIPT_DIR}/pipeline.rb"
 echo

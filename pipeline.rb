@@ -9,6 +9,7 @@ require 'uri'
 require 'fileutils'
 require 'optparse'
 require 'open3'
+require 'securerandom'
 
 # LaunchAgents often run with LANG/LC_* unset, which can make Ruby default to
 # US-ASCII and then explode on UTF-8 content (e.g., index.md with smart quotes).
@@ -67,26 +68,19 @@ DISCUSSION_SUMMARY_PROMPT_FILE = File.join(SCRIPT_DIR, 'prompts', 'discussion_su
 GLOBAL_CONTEXT_FILE = File.join(WORKSPACE_DIR, 'global_context.txt')
 
 # Tools
-FFMPEG       = '/opt/homebrew/bin/ffmpeg'
-WHISPER      = '/opt/homebrew/bin/whisper-cli'
-WHISPER_MODEL = File.expand_path('~/.local/share/whisper/ggml-large-v3.bin')
-# Tinydiarize model (required for `--tinydiarize`)
-WHISPER_TDRZ_MODEL = File.expand_path('~/.local/share/whisper/ggml-small.en-tdrz.bin')
+FFMPEG = '/opt/homebrew/bin/ffmpeg'
 
-# VAD (Voice Activity Detection) helps avoid repetition during long silences.
-# `whisper-cli --vad` requires a separate Silero VAD model file.
-WHISPER_VAD_ENABLED = true
-WHISPER_VAD_MODEL = File.expand_path('~/.local/share/whisper/ggml-silero-v6.2.0.bin')
-WHISPER_VAD_THRESHOLD = 0.35
-WHISPER_VAD_MIN_SPEECH_DURATION_MS = 100
-WHISPER_VAD_MIN_SILENCE_DURATION_MS = 1000
-WHISPER_VAD_SPEECH_PAD_MS = 500
-WHISPER_VAD_SAMPLES_OVERLAP = 0.20
-
-# Decoder knobs: reduce repetition loops on ambiguous audio.
-WHISPER_MAX_CONTEXT = 128
-WHISPER_ENTROPY_THOLD = 2.8
-WHISPER_NO_SPEECH_THOLD = 0.30
+# MacWhisper watched-folder transcription
+# Point this at the folder MacWhisper is configured to watch.
+MACWHISPER_WATCH_DIR = ENV.fetch('MACWHISPER_WATCH_DIR', File.expand_path('~/Documents/MacWhisper/watch'))
+# How long to wait for MacWhisper to produce a transcript (seconds).
+MACWHISPER_TRANSCRIBE_TIMEOUT_S = ENV.fetch('MACWHISPER_TRANSCRIBE_TIMEOUT_S', '1800').to_i
+# How often to poll for the transcript file (seconds).
+MACWHISPER_POLL_INTERVAL_S = ENV.fetch('MACWHISPER_POLL_INTERVAL_S', '2').to_i
+# Number of consecutive stable-size checks before considering the file complete.
+MACWHISPER_STABLE_CHECKS = ENV.fetch('MACWHISPER_STABLE_CHECKS', '3').to_i
+# Optional glob override for finding the transcript file (relative to watch dir).
+MACWHISPER_TRANSCRIPT_GLOB = ENV.fetch('MACWHISPER_TRANSCRIPT_GLOB', '')
 
 # LM Studio API (OpenAI-compatible)
 LLM_API_URL = 'http://localhost:1234/v1/chat/completions'
@@ -397,129 +391,133 @@ def has_audio?(date_dir, uuid, time_str)
 end
 
 #######################################
-# TRANSCRIPTION
+# TRANSCRIPTION (MacWhisper watched-folder)
 #######################################
 
-# Convert audio file to 16kHz mono WAV for whisper
-def convert_to_wav(input_file, output_wav)
-  ffmpeg_cmd = <<~CMD
-    #{FFMPEG} -y -i "#{input_file}" -ar 16000 -ac 1 -c:a pcm_s16le "#{output_wav}"
-  CMD
-  
-  unless system(ffmpeg_cmd, out: File::NULL, err: [ERRORS_LOG, 'a'])
-    log_error("Failed to convert audio: #{File.basename(input_file)}")
-    return false
+# Wait for a file matching +glob_pattern+ to appear in +dir+.
+# Returns the path to the first match, or nil on timeout.
+def wait_for_file(dir, glob_pattern, timeout_s:, poll_interval_s:)
+  deadline = Time.now + timeout_s
+  loop do
+    matches = Dir.glob(File.join(dir, glob_pattern))
+    return matches.first unless matches.empty?
+    return nil if Time.now >= deadline
+
+    sleep poll_interval_s
   end
-  true
 end
 
-# Run whisper transcription with configurable options
-# Options:
-#   :vtt - also output VTT format (default: false)
-#   :diarize - attempt tinydiarize (default: false; requires a tdrz model)
-# Returns true on success, false on failure
-def run_whisper(wav_file, transcript_base, model_path, options = {})
-  unless File.exist?(model_path)
-    log_error("Whisper model not found: #{model_path}")
+# Wait until +path+ has a stable (non-zero) size across +stable_checks+ consecutive polls.
+# Returns true when stable, false on timeout.
+def wait_for_stable_size(path, stable_checks:, poll_interval_s:, timeout_s:)
+  deadline = Time.now + timeout_s
+  consecutive = 0
+  last_size = nil
+
+  loop do
+    return false if Time.now >= deadline
+    return false unless File.exist?(path)
+
+    current_size = File.size(path)
+    if current_size.positive? && current_size == last_size
+      consecutive += 1
+      return true if consecutive >= stable_checks
+    else
+      consecutive = 0
+    end
+    last_size = current_size
+
+    sleep poll_interval_s
+  end
+end
+
+# Transcribe an audio file via the MacWhisper watched-folder workflow.
+# MacWhisper is configured with two export formats that fire for every file:
+#   1. {basename}.txt        — plain transcript (Grouping: None)
+#   2. {basename} (1).txt    — speaker-grouped transcript (Grouping: People)
+# Journals use the plain transcript; discussions use the speaker-grouped one.
+# Returns true on success, false on failure.
+def transcribe_via_macwhisper(input_file, output_dir, is_discussion: false)
+  watch_dir = MACWHISPER_WATCH_DIR
+
+  unless Dir.exist?(watch_dir)
+    log_error("MacWhisper watch directory does not exist: #{watch_dir} — set MACWHISPER_WATCH_DIR")
+    return false
+  end
+  unless File.writable?(watch_dir)
+    log_error("MacWhisper watch directory is not writable: #{watch_dir}")
     return false
   end
 
-  vad_flags = []
-  if WHISPER_VAD_ENABLED
-    unless File.exist?(WHISPER_VAD_MODEL)
-      log_error("VAD enabled but VAD model not found: #{WHISPER_VAD_MODEL}")
+  # Preflight: verify MacWhisper is running (best-effort)
+  begin
+    _, status = Open3.capture2('pgrep', '-x', 'MacWhisper')
+    unless status.success?
+      log_error('MacWhisper is not running; start it so watch folders process files')
       return false
     end
-
-    vad_flags = [
-      '--vad',
-      '--vad-model', "\"#{WHISPER_VAD_MODEL}\"",
-      '--vad-threshold', WHISPER_VAD_THRESHOLD.to_s,
-      '--vad-min-speech-duration-ms', WHISPER_VAD_MIN_SPEECH_DURATION_MS.to_s,
-      '--vad-min-silence-duration-ms', WHISPER_VAD_MIN_SILENCE_DURATION_MS.to_s,
-      '--vad-speech-pad-ms', WHISPER_VAD_SPEECH_PAD_MS.to_s,
-      '--vad-samples-overlap', WHISPER_VAD_SAMPLES_OVERLAP.to_s
-    ]
+  rescue Errno::ENOENT
+    # pgrep not available — proceed; timeout is the ultimate safety net
   end
 
-  extra_flags = []
-  extra_flags << '-ovtt' if options[:vtt]
-  extra_flags << '--tinydiarize' if options[:diarize]
-# tinydiarize inserts turn markers as "special tokens" (e.g., [_BEG_], [_TT_*]).
-  # For LLM summarization, the simplest usable diarization context is to keep these
-  # markers in the VTT/text rather than trying to post-process into speaker IDs.
-  extra_flags << '-ps' if options[:diarize]
+  basename = "mw_#{Time.now.to_i}_#{Process.pid}_#{SecureRandom.hex(4)}"
+  ext = File.extname(input_file)
+  watch_audio = File.join(watch_dir, "#{basename}#{ext}")
 
-  # `-nt/--no-timestamps` changes the timestamp behavior inside whisper.cpp.
-  # When we're generating VTT and/or diarization, keep timestamps enabled.
-  timestamp_flag = (options[:vtt] || options[:diarize]) ? '' : '-nt'
-  
-  whisper_cmd = <<~CMD
-    #{WHISPER} \
-      -m "#{model_path}" \
-      -f "#{wav_file}" \
-      -l en \
-      --max-context #{WHISPER_MAX_CONTEXT} \
-      --entropy-thold #{WHISPER_ENTROPY_THOLD} \
-      --no-speech-thold #{WHISPER_NO_SPEECH_THOLD} \
-      #{timestamp_flag} \
-      #{vad_flags.join(' ')} \
-      -otxt \
-      #{extra_flags.join(' ')} \
-      -of "#{transcript_base}"
-  CMD
-  
-  system(whisper_cmd, out: File::NULL, err: [ERRORS_LOG, 'a'])
-end
+  kind_label = is_discussion ? 'discussion' : 'journal'
+  log("Transcribing #{kind_label} via MacWhisper: #{File.basename(input_file)} → #{basename}#{ext}")
 
-def transcribe_recording(input_file, output_dir)
-  temp_wav = File.join(TMP_DIR, "__input_#{Process.pid}.wav")
-  transcript_base = File.join(output_dir, 'transcript')
-  
-  log("Transcribing: #{File.basename(input_file)}")
-  
-  return false unless convert_to_wav(input_file, temp_wav)
-  
-  unless run_whisper(temp_wav, transcript_base, WHISPER_MODEL)
-    log_error("Transcription failed: #{File.basename(input_file)}")
-    FileUtils.rm_f(temp_wav)
+  FileUtils.cp(input_file, watch_audio)
+
+  # MacWhisper exports two .txt files per audio:
+  #   {basename}.txt       — plain (Grouping: None)
+  #   {basename} (1).txt   — speaker-grouped (Grouping: People)
+  plain_txt   = File.join(watch_dir, "#{basename}.txt")
+  grouped_txt = File.join(watch_dir, "#{basename} (1).txt")
+  target_txt  = is_discussion ? grouped_txt : plain_txt
+
+  # Wait for the target transcript to appear
+  transcript_path = wait_for_file(
+    watch_dir, File.basename(target_txt),
+    timeout_s: MACWHISPER_TRANSCRIBE_TIMEOUT_S,
+    poll_interval_s: MACWHISPER_POLL_INTERVAL_S
+  )
+
+  if transcript_path.nil?
+    log_error("MacWhisper transcript not found within #{MACWHISPER_TRANSCRIBE_TIMEOUT_S}s for #{File.basename(target_txt)}")
+    cleanup_macwhisper_artifacts(watch_audio, plain_txt, grouped_txt)
     return false
   end
-  
-  FileUtils.rm_f(temp_wav)
-  log("Transcription complete: #{File.basename(input_file)}")
+
+  unless wait_for_stable_size(
+    transcript_path,
+    stable_checks: MACWHISPER_STABLE_CHECKS,
+    poll_interval_s: MACWHISPER_POLL_INTERVAL_S,
+    timeout_s: [60, MACWHISPER_TRANSCRIBE_TIMEOUT_S / 10].max
+  )
+    log_error("MacWhisper transcript did not stabilize: #{transcript_path}")
+    cleanup_macwhisper_artifacts(watch_audio, plain_txt, grouped_txt)
+    return false
+  end
+
+  dest = File.join(output_dir, 'transcript.txt')
+  content = File.read(transcript_path)
+  content = content.sub(/\A\xEF\xBB\xBF/, '')
+  content = content.encode(Encoding::UTF_8, invalid: :replace, undef: :replace, replace: '')
+  content = content.gsub("\r\n", "\n").gsub("\r", "\n")
+  File.write(dest, content)
+
+  log("Transcription complete: #{File.basename(input_file)} (#{File.size(dest)} bytes)")
+
+  cleanup_macwhisper_artifacts(watch_audio, plain_txt, grouped_txt)
   true
 end
 
-# Transcribe a discussion recording with diarization (speaker identification)
-# Outputs: transcript.txt (plain text) and diarization.txt (timestamped speaker segments)
-def transcribe_discussion(input_file, output_dir)
-  temp_wav = File.join(TMP_DIR, "__input_#{Process.pid}.wav")
-  transcript_base = File.join(output_dir, 'transcript')
-  diarization_file = File.join(output_dir, 'diarization.txt')
-  
-  log("Transcribing discussion: #{File.basename(input_file)}")
-  
-  return false unless convert_to_wav(input_file, temp_wav)
-  
-  # Try with diarization first, fall back to regular transcription
-  if File.exist?(WHISPER_TDRZ_MODEL) && run_whisper(temp_wav, transcript_base, WHISPER_TDRZ_MODEL, vtt: true, diarize: true)
-    log("Diarization transcription complete: #{File.basename(input_file)}")
-# Keep the raw VTT (including tinydiarize special tokens) as LLM context.
-    vtt_file = "#{transcript_base}.vtt"
-    FileUtils.cp(vtt_file, diarization_file) if File.exist?(vtt_file)
-  elsif run_whisper(temp_wav, transcript_base, WHISPER_MODEL, vtt: true)
-    log("Transcription complete (diarization unavailable): #{File.basename(input_file)}")
-vtt_file = "#{transcript_base}.vtt"
-    FileUtils.cp(vtt_file, diarization_file) if File.exist?(vtt_file)
-  else
-    log_error("Transcription failed: #{File.basename(input_file)}")
-    FileUtils.rm_f(temp_wav)
-    return false
-  end
-    
-  FileUtils.rm_f(temp_wav)
-  true
+# Best-effort removal of temporary watch-dir files (audio + both transcript exports).
+def cleanup_macwhisper_artifacts(watch_audio, plain_txt, grouped_txt)
+  FileUtils.rm_f(watch_audio)
+  FileUtils.rm_f(plain_txt)
+  FileUtils.rm_f(grouped_txt)
 end
 
 #######################################
@@ -680,40 +678,31 @@ def generate_journal_recording_summary(rec_dir)
 end
 
 # Generate a summary for a single discussion recording
-# Discussion summaries are per-recording (not daily rollups)
+# Discussion summaries are per-recording (not daily rollups).
+# MacWhisper embeds speaker grouping directly in transcript.txt.
 def generate_discussion_summary(discussion_dir)
   summary_file = File.join(discussion_dir, 'summary.md')
   transcript_file = File.join(discussion_dir, 'transcript.txt')
-  diarization_file = File.join(discussion_dir, 'diarization.txt')
-  
+
   unless File.exist?(transcript_file)
     log("No transcript found in #{discussion_dir}, skipping summary")
     return false
   end
-  
-  log("Generating discussion summary for: #{File.basename(discussion_dir)}")
-  
-  system_prompt = read_system_prompt_with_global_context(DISCUSSION_SUMMARY_PROMPT_FILE)
-  
-  # Build input: transcript + optional diarization context
-  transcript_content = File.read(transcript_file)
-  
-  user_input_body = if File.exist?(diarization_file)
-    diarization_content = File.read(diarization_file)
-    "--- Transcript ---\n#{transcript_content}\n\n--- Diarization/Timestamps ---\n#{diarization_content}"
-  else
-    transcript_content
-  end
 
-  user_input = metrics_header_for(transcript_content) + user_input_body
-  
+  log("Generating discussion summary for: #{File.basename(discussion_dir)}")
+
+  system_prompt = read_system_prompt_with_global_context(DISCUSSION_SUMMARY_PROMPT_FILE)
+  transcript_content = File.read(transcript_file)
+
+  user_input = metrics_header_for(transcript_content) + transcript_content
+
   summary = call_llm(system_prompt, user_input)
-  
+
   if summary.nil? || summary.empty?
     log_error("Failed to generate discussion summary for #{File.basename(discussion_dir)}")
     return false
   end
-  
+
   File.write(summary_file, summary)
   log("Discussion summary written: #{File.join(File.basename(discussion_dir), 'summary.md')}")
   true
@@ -841,50 +830,38 @@ def journals_index_dirty?
 end
 
 # Check if discussion summary needs rebuild
-# Dirty if: missing OR older than max(transcript.txt, diarization.txt if present)
+# Dirty if: missing OR older than transcript.txt
 def discussion_summary_dirty?(discussion_dir)
   summary_path = File.join(discussion_dir, 'summary.md')
   transcript_path = File.join(discussion_dir, 'transcript.txt')
-  diarization_path = File.join(discussion_dir, 'diarization.txt')
-  
+
   return false unless File.exist?(transcript_path)
   return true unless File.exist?(summary_path)
-  
-  input_mtimes = [File.mtime(transcript_path)]
-  input_mtimes << File.mtime(diarization_path) if File.exist?(diarization_path)
-  
-  File.mtime(summary_path) < input_mtimes.max
+
+  File.mtime(summary_path) < File.mtime(transcript_path)
 end
 
 #######################################
 # ENSURE TRANSCRIPT (with fallback audio sources)
 #######################################
 
-# Ensure transcript exists, using first available audio source
-# audio_candidates is an ordered list of paths to try (e.g., [inbox_m4a, archived_opus])
-# Returns true if transcript exists (or was successfully created), false on failure
+# Ensure transcript exists, using first available audio source.
+# audio_candidates is an ordered list of paths to try (e.g., [inbox_m4a, archived_opus]).
+# is_discussion: selects the speaker-grouped MacWhisper export; journals get the plain one.
+# Returns true if transcript exists (or was successfully created), false on failure.
 def ensure_transcript(transcript_path, audio_candidates, is_discussion: false)
-  # Only ensure existence; do not rebuild based on mtimes.
   return true if File.exist?(transcript_path)
-  
-  # Find first available audio source
+
   audio_source = audio_candidates.find { |p| File.exist?(p) }
-  
+
   if audio_source.nil?
     log_error("No audio source available for transcript: #{transcript_path}")
     return false
   end
-  
-  # Create output directory if needed
+
   FileUtils.mkdir_p(File.dirname(transcript_path))
-  
-  # Transcribe
-  output_dir = File.dirname(transcript_path)
-  if is_discussion
-    transcribe_discussion(audio_source, output_dir)
-  else
-    transcribe_recording(audio_source, output_dir)
-  end
+
+  transcribe_via_macwhisper(audio_source, File.dirname(transcript_path), is_discussion: is_discussion)
 end
 
 #######################################
@@ -925,7 +902,7 @@ def build_all_derived_artifacts
       transcript_path = File.join(rec_dir, 'transcript.txt')
       audio_opus_path = File.join(rec_dir, 'audio.opus')
       
-      ensure_transcript(transcript_path, [audio_opus_path], is_discussion: false)
+      ensure_transcript(transcript_path, [audio_opus_path])
 
       # Per-recording journal summary
       if journal_recording_summary_dirty?(rec_dir)
@@ -1088,7 +1065,7 @@ def process_recordings
     transcript_path = File.join(output_dir, 'transcript.txt')
     audio_opus_path = File.join(output_dir, 'audio.opus')
     is_discussion = (kind == RecordingKind::DISCUSSION)
-    
+
     unless ensure_transcript(transcript_path, [memo, audio_opus_path], is_discussion: is_discussion)
       next
     end

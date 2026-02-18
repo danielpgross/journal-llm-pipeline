@@ -3,7 +3,7 @@
 A fully-local, unattended pipeline for Apple Voice Memos that:
 
 - Copies new `.m4a` recordings from the protected Voice Memos container
-- Transcribes with `whisper-cpp` (`whisper-cli`)
+- Transcribes via **MacWhisper** (watched-folder workflow)
 - Archives audio as Opus (`audio.opus`)
 - Generates a daily Markdown summary + a one-line “themes” tag list via a local LLM (LM Studio)
 - Maintains a simple `index.md`
@@ -37,10 +37,13 @@ If you want the full design notes, see `plan.md`.
 - **macOS** (bundle declares minimum 12.0)
 - **Zig** (`zig`) to build the app launcher
 - **Homebrew tools**
-  - `ffmpeg` (`/opt/homebrew/bin/ffmpeg`)
-  - `whisper-cli` from `whisper-cpp` (`/opt/homebrew/bin/whisper-cli`)
-- **Whisper model** at: `~/.local/share/whisper/ggml-large-v3.bin`
-- **VAD model** (Silero) at: `~/.local/share/whisper/ggml-silero-v6.2.0.bin` (used by `whisper-cli --vad`)
+  - `ffmpeg` (`/opt/homebrew/bin/ffmpeg`) — used for audio archival to Opus
+- **MacWhisper Pro** — provides watched-folder auto-transcription
+  - Configure a **Watch Folder** path (the pipeline copies audio here)
+  - Enable **Auto-Transcribe** in MacWhisper settings
+  - Add **two** Transcript export formats (both `.txt`, Style: Transcript):
+    1. **Grouping = None** — used for journals (exported as `{name}.txt`)
+    2. **Grouping = People** — used for discussions (exported as `{name} (1).txt`)
 - **Ruby** at: `~/.rubies/ruby-current/bin/ruby`
 - **LM Studio** running an OpenAI-compatible server at:
   - `http://localhost:1234/v1/chat/completions`
@@ -126,9 +129,8 @@ Multi-speaker discussions are written under:
 
 `~/Library/Mobile Documents/com~apple~CloudDocs/VoiceNotes/discussions/YYYY-MM-DD/<time>-<UUID>/`
 
-- `transcript.txt`
+- `transcript.txt` (speaker grouping embedded by MacWhisper when applicable)
 - `audio.opus`
-- `diarization.txt` (timestamped segments, speaker labels if available)
 - `summary.md` (per-discussion summary)
 
 Discussions do **not** get daily rollups or index entries.
@@ -173,7 +175,7 @@ export DISCUSSION_FOLDER_UUIDS="DISCUSSION_UUID1,DISCUSSION_UUID2"
    ```
 
 4. **Move recordings** to your discussion folder in Voice Memos, and the pipeline will automatically:
-   - Transcribe with diarization (speaker identification, if supported by your whisper model)
+   - Transcribe via MacWhisper (speaker grouping is embedded in the transcript)
    - Generate per-recording summaries
    - Skip daily rollups and index updates
 
@@ -186,6 +188,11 @@ Environment variables:
 | `JOURNAL_FOLDER_UUIDS` | Comma-separated Voice Memos folder UUIDs to treat as journals | (empty = process nothing) |
 | `DISCUSSION_FOLDER_UUIDS` | Comma-separated Voice Memos folder UUIDs to treat as discussions | (empty = no discussions) |
 | `CLOUD_RECORDINGS_DB` | Path to Voice Memos database for folder lookup | `~/Library/Group Containers/group.com.apple.VoiceMemos.shared/CloudRecordings.db` |
+| `MACWHISPER_WATCH_DIR` | Path to the MacWhisper watched folder | `~/Documents/MacWhisper/watch` |
+| `MACWHISPER_TRANSCRIBE_TIMEOUT_S` | Max seconds to wait for MacWhisper to produce a transcript | `1800` (30 min) |
+| `MACWHISPER_POLL_INTERVAL_S` | Seconds between polls when waiting for the transcript file | `2` |
+| `MACWHISPER_STABLE_CHECKS` | Consecutive stable-size checks before considering the file complete | `3` |
+| `MACWHISPER_TRANSCRIPT_GLOB` | Optional glob override for finding the transcript (use `BASENAME` as placeholder) | (auto: `<basename>*.txt`) |
 
 ## Prompts
 
@@ -211,11 +218,11 @@ This file lives outside the repo, so it should not be committed to VCS.
 
 - **No permission to read Voice Memos**: Full Disk Access must be granted to the installed app bundle at `~/Library/Application Support/VoiceNotesPipeline.app` (not the copy in your repo).
 - **iCloud write fails**: confirm iCloud Drive is enabled and the app has access; check `~/Library/Application Support/VoiceNotesPipeline/logs/errors.log`.
-- **Missing tools / model**: `install.sh` prints dependency checks; `pipeline.rb` expects:
+- **Missing tools**: `install.sh` prints dependency checks; `pipeline.rb` expects:
   - `ffmpeg` at `/opt/homebrew/bin/ffmpeg`
-  - `whisper-cli` at `/opt/homebrew/bin/whisper-cli`
-  - Whisper model at `~/.local/share/whisper/ggml-large-v3.bin`
-  - VAD model at `~/.local/share/whisper/ggml-silero-v6.2.0.bin`
+- **MacWhisper is not running**: the pipeline will log an error and skip transcription if MacWhisper is not running. Start it before running the pipeline.
+- **MacWhisper transcript timeout**: if MacWhisper takes longer than expected (e.g., very long recordings), increase `MACWHISPER_TRANSCRIBE_TIMEOUT_S`.
+- **Watch folder misconfigured**: verify `MACWHISPER_WATCH_DIR` matches the path configured in MacWhisper's settings, and that MacWhisper has Auto-Transcribe enabled with `.txt` Transcript export.
 - **Pipeline says it’s already running**: delete the stale lockfile after confirming nothing is running:  
   `~/Library/Application Support/VoiceNotesPipeline/state/lockfile`
 - **LLM failures**: ensure LM Studio server is reachable at `http://localhost:1234` and the configured model name in `pipeline.rb` matches what LM Studio exposes.
