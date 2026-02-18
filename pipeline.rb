@@ -879,14 +879,21 @@ def discover_journal_days
   Dir.glob(File.join(JOURNALS_ROOT, '*')).select do |dir|
     File.directory?(dir) &&
       valid_date_key?(File.basename(dir)) &&
-      !Dir.glob(File.join(dir, 'recordings', '*', 'transcript.txt')).empty?
+      (
+        !Dir.glob(File.join(dir, 'recordings', '*', 'transcript.txt')).empty? ||
+        !Dir.glob(File.join(dir, 'recordings', '*', 'audio.opus')).empty?
+      )
   end
 end
 
-# Discover all discussion directories that have a transcript
+# Discover all discussion directories that have enough material to rebuild derived artifacts.
+# Use transcript.txt when present; otherwise allow regeneration from audio.opus.
 def discover_discussions
   Dir.glob(File.join(DISCUSSIONS_ROOT, '*', '*')).select do |dir|
-    File.directory?(dir) && File.exist?(File.join(dir, 'transcript.txt'))
+    next false unless File.directory?(dir)
+
+    File.exist?(File.join(dir, 'transcript.txt')) ||
+      File.exist?(File.join(dir, 'audio.opus'))
   end
 end
 
