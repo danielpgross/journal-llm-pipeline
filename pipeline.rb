@@ -10,6 +10,7 @@ require 'fileutils'
 require 'optparse'
 require 'open3'
 require 'securerandom'
+require 'digest'
 
 # LaunchAgents often run with LANG/LC_* unset, which can make Ruby default to
 # US-ASCII and then explode on UTF-8 content (e.g., index.md with smart quotes).
@@ -205,7 +206,11 @@ end
 def extract_time_from_filename(filename)
   basename = File.basename(filename, '.*')
 
-  if basename =~ /\A\d{8}\s+(\d{6})-[A-Za-z0-9]+\z/
+  # Some Voice Memos filenames have no trailing -UUID (e.g., "YYYYMMDD HHMMSS.m4a").
+  # Accept both:
+  #   "20260203 122433-260D80A4.m4a"
+  #   "20260217 201302.m4a"
+  if basename =~ /\A\d{8}\s+(\d{6})(?:-[A-Za-z0-9]+)?\z/
     $1
   else
     log_error("Cannot parse time from filename: #{filename}")
@@ -218,11 +223,12 @@ end
 def extract_uuid_from_filename(filename)
   basename = File.basename(filename, '.*')
   
-  if basename =~ /-([A-Z0-9]+)$/
+  if basename =~ /-([A-Za-z0-9]+)$/
     $1
   else
-    log_error("Cannot parse UUID from filename: #{filename}")
-    nil
+    # UUID suffix is optional in some exports/renames. Derive a stable fallback so
+    # downstream paths remain deterministic across reruns.
+    Digest::SHA1.hexdigest(basename)[0, 8].upcase
   end
 end
 
