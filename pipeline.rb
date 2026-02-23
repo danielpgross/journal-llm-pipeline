@@ -584,31 +584,6 @@ def clamp(min_value, max_value, value)
   [[value, min_value].max, max_value].min
 end
 
-def word_count_for(text)
-  clean = sanitize_utf8(text)
-  # Count "word-like" tokens. Keep it stable across punctuation/dictation artifacts.
-  clean.scan(/[[:alpha:]][[:alpha:]'\-]*/).length
-end
-
-def summary_budgets_for_word_count(word_count)
-  wc = word_count.to_i
-  themes_budget = clamp(2, 12, (wc / 350.0).round)
-  bullets_budget = clamp(8, 80, (wc / 80.0).round)
-  { word_count: wc, themes_budget: themes_budget, bullets_budget: bullets_budget }
-end
-
-def metrics_header_for(text_for_count)
-  budgets = summary_budgets_for_word_count(word_count_for(text_for_count))
-  <<~HDR
-    METRICS
-    WORD_COUNT: #{budgets[:word_count]}
-    THEMES_BUDGET: #{budgets[:themes_budget]}
-    TOTAL_BULLETS_BUDGET: #{budgets[:bullets_budget]}
-    END_METRICS
-
-  HDR
-end
-
 def call_llm(system_prompt, user_content)
   clean_system = sanitize_utf8(system_prompt)
   clean_user   = sanitize_utf8(user_content)
@@ -670,8 +645,7 @@ def generate_journal_recording_summary(rec_dir)
   system_prompt = read_system_prompt_with_global_context(SUMMARY_PROMPT_FILE)
   transcript_content = File.read(transcript_file)
 
-  user_input = metrics_header_for(transcript_content) + transcript_content
-  summary = call_llm(system_prompt, user_input)
+  summary = call_llm(system_prompt, transcript_content)
 
   if summary.nil? || summary.empty?
     log_error("Failed to generate journal summary for #{File.basename(rec_dir)}")
@@ -700,9 +674,7 @@ def generate_discussion_summary(discussion_dir)
   system_prompt = read_system_prompt_with_global_context(DISCUSSION_SUMMARY_PROMPT_FILE)
   transcript_content = File.read(transcript_file)
 
-  user_input = metrics_header_for(transcript_content) + transcript_content
-
-  summary = call_llm(system_prompt, user_input)
+  summary = call_llm(system_prompt, transcript_content)
 
   if summary.nil? || summary.empty?
     log_error("Failed to generate discussion summary for #{File.basename(discussion_dir)}")

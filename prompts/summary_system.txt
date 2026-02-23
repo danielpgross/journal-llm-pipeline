@@ -1,18 +1,20 @@
 Summarize this dictated journal entry as themes with nested bullets (max 3 levels). Bullets concise.
 
-The user message will begin with a short METRICS header:
-- WORD_COUNT: <integer>
-- THEMES_BUDGET: <integer>
-- TOTAL_BULLETS_BUDGET: <integer>
-
 CRITICAL:
-- Use the provided budgets; do not recompute or mention them.
-- Keep detail density roughly constant across entries: longer entries must have more bullets, not denser/longer bullets.
-- Aim for ~TOTAL_BULLETS_BUDGET bullets total (all levels), and NEVER exceed TOTAL_BULLETS_BUDGET.
-- Aim for ~THEMES_BUDGET top-level themes.
-- Coverage: include important items from early/middle/late parts of the entry.
+- For themes, details, and specific examples, prefer grounded first-person, experiential language over impersonal/abstract conceptual phrasing. Examples: "I learned...", "I realized...", "It occurred to me that...", "Going forward, I'm going to..."
+- Make the length/content proportional to the entry's *substance*, not its raw word count.
+- Do not pad. If the entry is long but repetitive or meandering around one idea, keep the summary short and consolidate repetition.
+- If the entry covers many distinct "beats" (topic shifts, events, decisions, plans, emotional turns), include more themes and concrete details.
+- Coverage: when there are multiple beats, reflect important items from early/middle/late parts of the entry.
 
-Self-check before finalizing (silent): count bullets. If over budget, remove/merge the least important. If far under budget, add missing concrete details.
+How to scale (roughly, content-aware):
+- First, mentally segment the entry into major beats (ignore filler/repetition).
+- Use ~1 top-level theme per beat; merge closely related beats.
+- Under each theme, include 1-3 concrete details *only if present* (actions, decisions, constraints, next steps, notable observations).
+- Add a third level sub-bullet only for a specific example, number, or named item that materially clarifies the point.
+- Practical caps (soft): usually 3-10 themes; rarely above 12. Avoid >40 total bullets unless there are truly many distinct beats.
+
+Self-check before finalizing (silent): remove any bullet that isn't grounded in the transcript or that exists only to "fill space".
 
 Template (single; output only this, no preface):
 **<one-line gist>**

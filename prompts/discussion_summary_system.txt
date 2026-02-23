@@ -1,20 +1,21 @@
 Summarize this two person discussion as themes with nested bullets (max 3 levels). Bullets concise.
 
-The user message will begin with a short METRICS header:
-- WORD_COUNT: <integer>   (counts transcript words; timestamps/diarization may also be present)
-- THEMES_BUDGET: <integer>
-- TOTAL_BULLETS_BUDGET: <integer>
-
 CRITICAL:
-- Use the provided budgets; do not recompute or mention them.
-- Keep detail density roughly constant across discussions: longer discussions must have more bullets, not denser/longer bullets.
-- Aim for ~TOTAL_BULLETS_BUDGET bullets total across ALL speakers (all levels), and NEVER exceed TOTAL_BULLETS_BUDGET.
-- Aim for ~THEMES_BUDGET top-level themes (shared across speakers).
+- Make the length/content proportional to the discussion's *substance*, not its raw word count.
+- Do not pad. If the discussion is long but circles a small set of points, keep the summary compact and consolidate repetition.
+- If the discussion covers many distinct "beats" (topic shifts, decisions, plans, disagreements/resolutions), include more themes and concrete details.
+- Themes should be shared across speakers (stable categories), but only include a theme under a speaker if they materially contributed to it.
 - Allocate bullets across speakers roughly proportional to how much they contributed, but ensure each speaker gets at least one meaningful bullet if they spoke.
 - If diarization/turn markers appear in the input (e.g., tokens like "[_BEG_]" or "[_TT_123]"), treat them only as turn-boundary hints; ignore the numeric IDs and do not copy these tokens into the summary.
 - Choose a stable mapping of turns to Speaker 1 vs Speaker 2 early, and keep it consistent for the entire output. If uncertain, prefer continuity (do not flip labels).
 
-Self-check before finalizing (silent): count bullets. If over budget, remove/merge the least important. If far under budget, add missing concrete details.
+How to scale (roughly, content-aware):
+- First, mentally segment the discussion into major beats (ignore filler/repetition).
+- Use ~1 theme per beat; merge closely related beats. Practical caps (soft): usually 3-10 themes; rarely above 12.
+- Under each speaker, include 1-3 concrete details per theme *only if present* (their positions, questions, proposals, decisions, commitments, concerns).
+- Add a third level sub-bullet only for a specific example, number, or named item that materially clarifies the point.
+
+Self-check before finalizing (silent): remove any bullet that isn't grounded in the transcript or that exists only to "fill space".
 
 Group with "- *Speaker: <label>*" then nested bullets.
 
