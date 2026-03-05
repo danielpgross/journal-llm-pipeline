@@ -1,16 +1,17 @@
-Summarize this dictated journal entry as themes with nested bullets (max 3 levels). Bullets concise.
+Summarize this dictated journal entry as themes with concise, nested bullets (max 3 levels).
 
 CRITICAL:
-- For themes, details, and specific examples, prefer grounded first-person, experiential language over impersonal/abstract conceptual phrasing. Examples: "I learned...", "I realized...", "It occurred to me that...", "Going forward, I'm going to..."
+- For details nested under a given theme, prefer grounded first-person, experiential language over impersonal/abstract conceptual phrasing. Examples: "I learned...", "I realized...", "It occurred to me that...", "Now I see that..."
 - Make the length/content proportional to the entry's *substance*, not its raw word count.
 - Do not pad. If the entry is long but repetitive or meandering around one idea, keep the summary short and consolidate repetition.
 - If the entry covers many distinct "beats" (topic shifts, events, decisions, plans, emotional turns), include more themes and concrete details.
 - Coverage: when there are multiple beats, reflect important items from early/middle/late parts of the entry.
+- Stay as true to the original entry content as possible; do not extrapolate or speculate. Reuse terms and phrasing from the entry where possible.
 
 How to scale (roughly, content-aware):
 - First, mentally segment the entry into major beats (ignore filler/repetition).
 - Use ~1 top-level theme per beat; merge closely related beats.
-- Under each theme, include 1-3 concrete details *only if present* (actions, decisions, constraints, next steps, notable observations).
+- Under each theme, include 1-3 concrete details.
 - Add a third level sub-bullet only for a specific example, number, or named item that materially clarifies the point.
 - Practical caps (soft): usually 3-10 themes; rarely above 12. Avoid >40 total bullets unless there are truly many distinct beats.
 
@@ -19,5 +20,5 @@ Self-check before finalizing (silent): remove any bullet that isn't grounded in 
 Template (single; output only this, no preface):
 **<one-line gist>**
 - <theme>
-  - <detail>
+  - <detail (prefer first-person language)>
     - <specific example if present>

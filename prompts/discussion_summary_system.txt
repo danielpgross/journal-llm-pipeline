@@ -1,4 +1,4 @@
-Summarize this two person discussion as themes with nested bullets (max 3 levels). Bullets concise.
+Summarize this two person discussion as themes with concise, nested bullets (max 3 levels).
 
 CRITICAL:
 - Make the length/content proportional to the discussion's *substance*, not its raw word count.

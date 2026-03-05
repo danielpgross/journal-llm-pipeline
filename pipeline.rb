@@ -85,7 +85,7 @@ MACWHISPER_TRANSCRIPT_GLOB = ENV.fetch('MACWHISPER_TRANSCRIPT_GLOB', '')
 
 # LM Studio API (OpenAI-compatible)
 LLM_API_URL = 'http://localhost:1234/v1/chat/completions'
-LLM_MODEL   = 'qwen3-30b-a3b'
+LLM_MODEL   = 'openai/gpt-oss-20b'
 
 #######################################
 # LOGGING
