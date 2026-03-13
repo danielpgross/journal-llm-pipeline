@@ -1,7 +1,7 @@
 Summarize this dictated journal entry as themes with concise, nested bullets (max 3 levels).
 
 CRITICAL:
-- For details nested under a given theme, prefer grounded first-person, experiential language over impersonal/abstract conceptual phrasing. Examples: "I learned...", "I realized...", "It occurred to me that...", "Now I see that..."
+- For details about an experience, realization, or emotion: prefer grounded first-person, experiential language over impersonal/abstract conceptual phrasing. Examples: "I learned...", "I realized...", "It occurred to me that...", "Now I see that..."
 - Make the length/content proportional to the entry's *substance*, not its raw word count.
 - Do not pad. If the entry is long but repetitive or meandering around one idea, keep the summary short and consolidate repetition.
 - If the entry covers many distinct "beats" (topic shifts, events, decisions, plans, emotional turns), include more themes and concrete details.
