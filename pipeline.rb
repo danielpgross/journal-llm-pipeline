@@ -85,7 +85,7 @@ MACWHISPER_TRANSCRIPT_GLOB = ENV.fetch('MACWHISPER_TRANSCRIPT_GLOB', '')
 
 # LM Studio API (OpenAI-compatible)
 LLM_API_URL = 'http://localhost:1234/v1/chat/completions'
-LLM_MODEL   = 'unsloth/gpt-oss-20b'
+LLM_MODEL   = 'unsloth/qwen3.5-27b'
 
 #######################################
 # LOGGING
@@ -192,7 +192,7 @@ end
 def extract_date_from_filename(filename)
   basename = File.basename(filename, '.*')
   date_part = basename[0, 8]
-  
+
   if date_part =~ /^\d{8}$/
     "#{date_part[0, 4]}-#{date_part[4, 2]}-#{date_part[6, 2]}"
   else
@@ -222,7 +222,7 @@ end
 # Format: "20260125 120414-4525A250.m4a" → "4525A250"
 def extract_uuid_from_filename(filename)
   basename = File.basename(filename, '.*')
-  
+
   if basename =~ /-([A-Za-z0-9]+)$/
     $1
   else
@@ -532,16 +532,16 @@ end
 
 def archive_audio(input_file, output_file)
   log("Archiving audio: #{File.basename(input_file)}")
-  
+
   ffmpeg_cmd = <<~CMD
     #{FFMPEG} -y -i "#{input_file}" -c:a libopus -b:a 24k "#{output_file}"
   CMD
-  
+
   unless system(ffmpeg_cmd, out: File::NULL, err: [ERRORS_LOG, 'a'])
     log_error("Audio archival failed: #{File.basename(input_file)}")
     return false
   end
-  
+
   log("Audio archived: #{File.basename(output_file)}")
   true
 end
@@ -587,7 +587,7 @@ end
 def call_llm(system_prompt, user_content)
   clean_system = sanitize_utf8(system_prompt)
   clean_user   = sanitize_utf8(user_content)
-  
+
   payload = {
     model: LLM_MODEL,
     messages: [
@@ -596,18 +596,18 @@ def call_llm(system_prompt, user_content)
     ],
     temperature: 0.7
   }
-  
+
   uri = URI(LLM_API_URL)
   http = Net::HTTP.new(uri.host, uri.port)
   # Timeouts: without open_timeout, Net::HTTP can hang on connect.
   http.open_timeout = 10
   http.write_timeout = 30 if http.respond_to?(:write_timeout=)
   http.read_timeout = 300  # 5 minutes for long responses
-  
+
   request = Net::HTTP::Post.new(uri.path)
   request['Content-Type'] = 'application/json'
   request.body = payload.to_json
-  
+
   begin
     log("LLM request start (#{uri.host}:#{uri.port}#{uri.path}, model=#{LLM_MODEL})")
     response = http.request(request)
@@ -708,12 +708,12 @@ def extract_daily_themes(date_dir)
   end.join("\n\n")
 
   themes = call_llm(system_prompt, combined_summaries)
-  
+
   if themes.nil? || themes.empty?
     log_error("Failed to extract themes for #{date_str}")
     return nil
   end
-  
+
   # Clean up themes (single line, trimmed)
   themes.gsub(/\n/, ' ').strip
 end
@@ -727,11 +727,11 @@ end
 def write_daily_themes_file(date_dir)
   themes_file = File.join(date_dir, 'themes.txt')
   themes = extract_daily_themes(date_dir)
-  
+
   if themes.nil? || themes.empty?
     return false
   end
-  
+
   File.write(themes_file, themes.strip + "\n")
   log("Themes written: #{File.join(File.basename(date_dir), 'themes.txt')}")
   true
@@ -740,27 +740,27 @@ end
 # Rebuild journals/index.md from all themes.txt files (no LLM call)
 def rebuild_journals_index_from_themes!
   log('Rebuilding journals index from themes.txt files...')
-  
+
   entries = {}  # { "YYYY-MM-DD" => "themes..." }
-  
+
   Dir.glob(File.join(JOURNALS_ROOT, '*', 'themes.txt')).each do |themes_file|
     date_str = File.basename(File.dirname(themes_file))
     next unless valid_date_key?(date_str)
-    
+
     themes = File.read(themes_file).strip
     next if themes.empty?
-    
+
     entries[date_str] = themes
   end
-  
+
   if entries.empty?
     log('No themes.txt files found, index not updated')
     return false
   end
-  
+
   content = render_index_markdown(entries)
   File.write(JOURNALS_INDEX_FILE, content, mode: 'w:UTF-8')
-  
+
   log("Journals index rebuilt with #{entries.size} entries")
   true
 end
@@ -799,10 +799,10 @@ end
 # Dirty if: missing OR older than newest themes.txt
 def journals_index_dirty?
   return true unless File.exist?(JOURNALS_INDEX_FILE)
-  
+
   themes_files = Dir.glob(File.join(JOURNALS_ROOT, '*', 'themes.txt'))
   return false if themes_files.empty?
-  
+
   newest_themes_mtime = themes_files.map { |t| File.mtime(t) }.max
   File.mtime(JOURNALS_INDEX_FILE) < newest_themes_mtime
 end
@@ -873,20 +873,20 @@ end
 # This is the single mechanism for regeneration (no ad-hoc repair passes)
 def build_all_derived_artifacts
   log('Building derived artifacts...')
-  
+
   index_dirty = false
-  
+
   # Process journal days
   discover_journal_days.each do |date_dir|
     date_str = File.basename(date_dir)
-    
+
     # Ensure transcripts are up-to-date (rebuild from opus if stale)
     Dir.glob(File.join(date_dir, 'recordings', '*')).each do |rec_dir|
       next unless File.directory?(rec_dir)
-      
+
       transcript_path = File.join(rec_dir, 'transcript.txt')
       audio_opus_path = File.join(rec_dir, 'audio.opus')
-      
+
       ensure_transcript(transcript_path, [audio_opus_path])
 
       # Per-recording journal summary
@@ -895,7 +895,7 @@ def build_all_derived_artifacts
         generate_journal_recording_summary(rec_dir)
       end
     end
-    
+
     # Check and rebuild themes if dirty
     if themes_dirty?(date_dir)
       log("Themes dirty for #{date_str}, rebuilding...")
@@ -904,27 +904,27 @@ def build_all_derived_artifacts
       end
     end
   end
-  
+
   # Rebuild index if any themes changed or if index is stale
   if index_dirty || journals_index_dirty?
     rebuild_journals_index_from_themes!
   end
-  
+
   # Process discussions
   discover_discussions.each do |discussion_dir|
     # Ensure transcript is up-to-date
     transcript_path = File.join(discussion_dir, 'transcript.txt')
     audio_opus_path = File.join(discussion_dir, 'audio.opus')
-    
+
     ensure_transcript(transcript_path, [audio_opus_path], is_discussion: true)
-    
+
     # Check and rebuild summary if dirty
     if discussion_summary_dirty?(discussion_dir)
       log("Discussion summary dirty for #{File.basename(discussion_dir)}, rebuilding...")
       generate_discussion_summary(discussion_dir)
     end
   end
-  
+
   log('Derived artifacts build complete')
   true
 end
@@ -1008,22 +1008,22 @@ def process_recordings
     log_error("Inbox directory not found: #{INBOX_DIR}")
     return false
   end
-  
+
   # Process each memo in inbox
   memos = Dir.glob(File.join(INBOX_DIR, '*.m4a'))
-  
+
   if memos.empty?
     log("No .m4a files found in inbox: #{INBOX_DIR}")
     return true
   end
-  
+
   memos.each do |memo|
     date_str = extract_date_from_filename(memo)
     time_str = extract_time_from_filename(memo)
     uuid = extract_uuid_from_filename(memo)
-    
+
     next if date_str.nil? || time_str.nil? || uuid.nil?
-    
+
     # Classify recording to determine output path and processing behavior
     kind = classify_recording(memo)
     if kind.nil?
@@ -1031,20 +1031,20 @@ def process_recordings
       FileUtils.rm_f(memo)
       next
     end
-    
+
     # Get the appropriate output directory
     output_dir = output_dir_for_recording(kind, date_str, uuid, time_str)
-    
+
     # Check if already fully processed
     if recording_already_processed?(kind, date_str, uuid, time_str)
       log("Already processed: #{File.basename(memo)}")
       FileUtils.rm_f(memo)
       next
     end
-    
+
     # Create output directory
     FileUtils.mkdir_p(output_dir)
-    
+
     # Transcribe from inbox .m4a (best-quality path)
     # Use ensure_transcript with inbox .m4a as primary, archived opus as fallback
     transcript_path = File.join(output_dir, 'transcript.txt')
@@ -1054,17 +1054,17 @@ def process_recordings
     unless ensure_transcript(transcript_path, [memo, audio_opus_path], is_discussion: is_discussion)
       next
     end
-    
+
     # Archive audio if needed
     unless File.exist?(audio_opus_path)
       next unless archive_audio(memo, audio_opus_path)
     end
-    
+
     # Delete inbox copy after successful processing
     FileUtils.rm_f(memo)
     log("Processed and removed from inbox: #{File.basename(memo)}")
   end
-  
+
   # Note: Summaries, themes, and index are handled by build_all_derived_artifacts
   true
 end
@@ -1073,7 +1073,7 @@ def main
   parse_cli_options(ARGV)
 
   init_directories
-  
+
   log('==========================================')
   log('Pipeline started')
   log('==========================================')
@@ -1088,7 +1088,7 @@ def main
     # Ingest new recordings from Voice Memos
     ok = copy_new_recordings
     ok &&= process_recordings
-    
+
     # Build/rebuild all derived artifacts (summaries, themes, index)
     # This handles both newly processed recordings and any stale/missing artifacts
     ok &&= build_all_derived_artifacts
