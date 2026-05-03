@@ -79,7 +79,7 @@ MACWHISPER_MODEL = ENV.fetch('MACWHISPER_MODEL', '').strip
 
 # LM Studio API (OpenAI-compatible)
 LLM_API_URL = 'http://localhost:1234/v1/chat/completions'
-LLM_MODEL   = 'unsloth/qwen3.5-27b'
+LLM_MODEL   = 'gemma-4-31b-it'
 
 #######################################
 # LOGGING
