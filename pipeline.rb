@@ -510,7 +510,7 @@ def call_llm(system_prompt, user_content)
   # Timeouts: without open_timeout, Net::HTTP can hang on connect.
   http.open_timeout = 10
   http.write_timeout = 30 if http.respond_to?(:write_timeout=)
-  http.read_timeout = 300  # 5 minutes for long responses
+  http.read_timeout = 600  # 10 minutes for long responses
 
   request = Net::HTTP::Post.new(uri.path)
   request['Content-Type'] = 'application/json'
