@@ -71,17 +71,11 @@ GLOBAL_CONTEXT_FILE = File.join(WORKSPACE_DIR, 'global_context.txt')
 # Tools
 FFMPEG = '/opt/homebrew/bin/ffmpeg'
 
-# MacWhisper watched-folder transcription
-# Point this at the folder MacWhisper is configured to watch.
-MACWHISPER_WATCH_DIR = ENV.fetch('MACWHISPER_WATCH_DIR', File.expand_path('~/Documents/MacWhisper/watch'))
-# How long to wait for MacWhisper to produce a transcript (seconds).
-MACWHISPER_TRANSCRIBE_TIMEOUT_S = ENV.fetch('MACWHISPER_TRANSCRIBE_TIMEOUT_S', '1800').to_i
-# How often to poll for the transcript file (seconds).
-MACWHISPER_POLL_INTERVAL_S = ENV.fetch('MACWHISPER_POLL_INTERVAL_S', '2').to_i
-# Number of consecutive stable-size checks before considering the file complete.
-MACWHISPER_STABLE_CHECKS = ENV.fetch('MACWHISPER_STABLE_CHECKS', '3').to_i
-# Optional glob override for finding the transcript file (relative to watch dir).
-MACWHISPER_TRANSCRIPT_GLOB = ENV.fetch('MACWHISPER_TRANSCRIPT_GLOB', '')
+# MacWhisper CLI transcription
+MACWHISPER_CLI = ENV.fetch('MACWHISPER_CLI', '/usr/local/bin/mw')
+# Optional per-run model override, e.g. "whisperkit:openai_whisper-small".
+# Leave empty to use the active model/settings from the MacWhisper app.
+MACWHISPER_MODEL = ENV.fetch('MACWHISPER_MODEL', '').strip
 
 # LM Studio API (OpenAI-compatible)
 LLM_API_URL = 'http://localhost:1234/v1/chat/completions'
@@ -397,133 +391,47 @@ def has_audio?(date_dir, uuid, time_str)
 end
 
 #######################################
-# TRANSCRIPTION (MacWhisper watched-folder)
+# TRANSCRIPTION (MacWhisper CLI)
 #######################################
 
-# Wait for a file matching +glob_pattern+ to appear in +dir+.
-# Returns the path to the first match, or nil on timeout.
-def wait_for_file(dir, glob_pattern, timeout_s:, poll_interval_s:)
-  deadline = Time.now + timeout_s
-  loop do
-    matches = Dir.glob(File.join(dir, glob_pattern))
-    return matches.first unless matches.empty?
-    return nil if Time.now >= deadline
-
-    sleep poll_interval_s
-  end
-end
-
-# Wait until +path+ has a stable (non-zero) size across +stable_checks+ consecutive polls.
-# Returns true when stable, false on timeout.
-def wait_for_stable_size(path, stable_checks:, poll_interval_s:, timeout_s:)
-  deadline = Time.now + timeout_s
-  consecutive = 0
-  last_size = nil
-
-  loop do
-    return false if Time.now >= deadline
-    return false unless File.exist?(path)
-
-    current_size = File.size(path)
-    if current_size.positive? && current_size == last_size
-      consecutive += 1
-      return true if consecutive >= stable_checks
-    else
-      consecutive = 0
-    end
-    last_size = current_size
-
-    sleep poll_interval_s
-  end
-end
-
-# Transcribe an audio file via the MacWhisper watched-folder workflow.
-# MacWhisper is configured with two export formats that fire for every file:
-#   1. {basename}.txt        — plain transcript (Grouping: None)
-#   2. {basename} (1).txt    — speaker-grouped transcript (Grouping: People)
-# Journals use the plain transcript; discussions use the speaker-grouped one.
+# Transcribe an audio file via the MacWhisper CLI (`mw transcribe`).
+# The CLI auto-launches MacWhisper if needed and prints the transcript to stdout.
 # Returns true on success, false on failure.
 def transcribe_via_macwhisper(input_file, output_dir, is_discussion: false)
-  watch_dir = MACWHISPER_WATCH_DIR
-
-  unless Dir.exist?(watch_dir)
-    log_error("MacWhisper watch directory does not exist: #{watch_dir} — set MACWHISPER_WATCH_DIR")
+  unless File.executable?(MACWHISPER_CLI)
+    log_error("MacWhisper CLI is not executable: #{MACWHISPER_CLI} — set MACWHISPER_CLI or install mw")
     return false
   end
-  unless File.writable?(watch_dir)
-    log_error("MacWhisper watch directory is not writable: #{watch_dir}")
-    return false
-  end
-
-  # Preflight: verify MacWhisper is running (best-effort)
-  begin
-    _, status = Open3.capture2('pgrep', '-x', 'MacWhisper')
-    unless status.success?
-      log_error('MacWhisper is not running; start it so watch folders process files')
-      return false
-    end
-  rescue Errno::ENOENT
-    # pgrep not available — proceed; timeout is the ultimate safety net
-  end
-
-  basename = "mw_#{Time.now.to_i}_#{Process.pid}_#{SecureRandom.hex(4)}"
-  ext = File.extname(input_file)
-  watch_audio = File.join(watch_dir, "#{basename}#{ext}")
 
   kind_label = is_discussion ? 'discussion' : 'journal'
-  log("Transcribing #{kind_label} via MacWhisper: #{File.basename(input_file)} → #{basename}#{ext}")
+  cmd = [MACWHISPER_CLI, 'transcribe']
+  cmd += ['--model', MACWHISPER_MODEL] unless MACWHISPER_MODEL.empty?
+  cmd << input_file
 
-  FileUtils.cp(input_file, watch_audio)
+  model_label = MACWHISPER_MODEL.empty? ? 'active MacWhisper model' : MACWHISPER_MODEL
+  log("Transcribing #{kind_label} via MacWhisper CLI (#{model_label}): #{File.basename(input_file)}")
 
-  # MacWhisper exports two .txt files per audio:
-  #   {basename}.txt       — plain (Grouping: None)
-  #   {basename} (1).txt   — speaker-grouped (Grouping: People)
-  plain_txt   = File.join(watch_dir, "#{basename}.txt")
-  grouped_txt = File.join(watch_dir, "#{basename} (1).txt")
-  target_txt  = is_discussion ? grouped_txt : plain_txt
+  stdout, stderr, status = Open3.capture3(*cmd)
 
-  # Wait for the target transcript to appear
-  transcript_path = wait_for_file(
-    watch_dir, File.basename(target_txt),
-    timeout_s: MACWHISPER_TRANSCRIBE_TIMEOUT_S,
-    poll_interval_s: MACWHISPER_POLL_INTERVAL_S
-  )
-
-  if transcript_path.nil?
-    log_error("MacWhisper transcript not found within #{MACWHISPER_TRANSCRIBE_TIMEOUT_S}s for #{File.basename(target_txt)}")
-    cleanup_macwhisper_artifacts(watch_audio, plain_txt, grouped_txt)
+  unless status.success?
+    log_error("MacWhisper CLI failed for #{File.basename(input_file)} (exit=#{status&.exitstatus.inspect}): #{stderr.to_s.strip[0, 1000]}")
     return false
   end
 
-  unless wait_for_stable_size(
-    transcript_path,
-    stable_checks: MACWHISPER_STABLE_CHECKS,
-    poll_interval_s: MACWHISPER_POLL_INTERVAL_S,
-    timeout_s: [60, MACWHISPER_TRANSCRIBE_TIMEOUT_S / 10].max
-  )
-    log_error("MacWhisper transcript did not stabilize: #{transcript_path}")
-    cleanup_macwhisper_artifacts(watch_audio, plain_txt, grouped_txt)
+  content = stdout.to_s.sub(/\A\xEF\xBB\xBF/, '')
+  content = content.encode(Encoding::UTF_8, invalid: :replace, undef: :replace, replace: '')
+  content = content.gsub("\r\n", "\n").gsub("\r", "\n").strip
+
+  if content.empty?
+    log_error("MacWhisper CLI returned an empty transcript for #{File.basename(input_file)}: #{stderr.to_s.strip[0, 1000]}")
     return false
   end
 
   dest = File.join(output_dir, 'transcript.txt')
-  content = File.read(transcript_path)
-  content = content.sub(/\A\xEF\xBB\xBF/, '')
-  content = content.encode(Encoding::UTF_8, invalid: :replace, undef: :replace, replace: '')
-  content = content.gsub("\r\n", "\n").gsub("\r", "\n")
-  File.write(dest, content)
+  File.write(dest, content + "\n")
 
   log("Transcription complete: #{File.basename(input_file)} (#{File.size(dest)} bytes)")
-
-  cleanup_macwhisper_artifacts(watch_audio, plain_txt, grouped_txt)
   true
-end
-
-# Best-effort removal of temporary watch-dir files (audio + both transcript exports).
-def cleanup_macwhisper_artifacts(watch_audio, plain_txt, grouped_txt)
-  FileUtils.rm_f(watch_audio)
-  FileUtils.rm_f(plain_txt)
-  FileUtils.rm_f(grouped_txt)
 end
 
 #######################################
@@ -825,7 +733,7 @@ end
 
 # Ensure transcript exists, using first available audio source.
 # audio_candidates is an ordered list of paths to try (e.g., [inbox_m4a, archived_opus]).
-# is_discussion: selects the speaker-grouped MacWhisper export; journals get the plain one.
+# is_discussion is used for logging/routing; MacWhisper CLI writes the transcript from stdout.
 # Returns true if transcript exists (or was successfully created), false on failure.
 def ensure_transcript(transcript_path, audio_candidates, is_discussion: false)
   return true if File.exist?(transcript_path)

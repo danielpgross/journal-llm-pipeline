@@ -112,6 +112,10 @@ if [[ ! -x "/opt/homebrew/bin/ffmpeg" ]]; then
     missing+=("ffmpeg (brew install ffmpeg)")
 fi
 
+if [[ ! -x "/usr/local/bin/mw" ]]; then
+    missing+=("MacWhisper CLI (/usr/local/bin/mw; install from MacWhisper → Settings → Advanced)")
+fi
+
 if [[ ${#missing[@]} -gt 0 ]]; then
     echo "   Missing dependencies:"
     for dep in "${missing[@]}"; do
@@ -132,13 +136,10 @@ echo "   → Add ${HOME}/Library/Application Support/VoiceNotesPipeline.app"
 echo
 echo "2. Grant iCloud Drive access (should be automatic after first run)"
 echo
-echo "3. Set up MacWhisper Pro:"
-echo "   - Configure a Watch Folder (e.g. ~/Documents/MacWhisper/watch)"
-echo "   - Enable Auto-Transcribe"
-echo "   - Add two Transcript (.txt) export formats:"
-echo "     1. Grouping = None    (journals — exported as {name}.txt)"
-echo "     2. Grouping = People  (discussions — exported as {name} (1).txt)"
-echo "   - Set MACWHISPER_WATCH_DIR env var to match the Watch Folder path"
+echo "3. Set up MacWhisper CLI:"
+echo "   - In MacWhisper → Settings → Advanced, install the Command-Line Tool"
+echo "   - Verify: /usr/local/bin/mw version"
+echo "   - Optional: set MACWHISPER_MODEL to a model ID from '/usr/local/bin/mw models list'"
 echo
 echo "4. Ensure LM Studio is running with the Qwen model loaded"
 echo "   API endpoint: http://localhost:1234/v1/chat/completions"
