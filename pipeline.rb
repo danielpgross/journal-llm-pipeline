@@ -69,7 +69,8 @@ DISCUSSION_SUMMARY_PROMPT_FILE = File.join(SCRIPT_DIR, 'prompts', 'discussion_su
 GLOBAL_CONTEXT_FILE = File.join(WORKSPACE_DIR, 'global_context.txt')
 
 # Tools
-FFMPEG = '/opt/homebrew/bin/ffmpeg'
+FFMPEG      = '/opt/homebrew/bin/ffmpeg'
+CAFFEINATE  = '/usr/bin/caffeinate'
 
 # MacWhisper CLI transcription
 MACWHISPER_CLI = ENV.fetch('MACWHISPER_CLI', '/usr/local/bin/mw')
@@ -175,6 +176,25 @@ def setup_signal_handlers
       exit 1
     end
   end
+end
+
+#######################################
+# POWER MANAGEMENT
+#######################################
+
+def prevent_system_sleep
+  unless File.executable?(CAFFEINATE)
+    log("caffeinate not found at #{CAFFEINATE}; continuing without sleep prevention")
+    return nil
+  end
+
+  pid = Process.spawn(CAFFEINATE, '-ims', '-w', Process.pid.to_s, out: File::NULL, err: File::NULL)
+  Process.detach(pid)
+  log("caffeinate started (PID: #{pid})")
+  nil
+rescue StandardError => e
+  log_error("Failed to start caffeinate: #{e.class}: #{e.message}")
+  nil
 end
 
 #######################################
@@ -990,6 +1010,7 @@ def main
   lock_acquired = false
   acquire_lock
   lock_acquired = true
+  prevent_system_sleep
 
   exit_code = 1
   begin
