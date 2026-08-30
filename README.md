@@ -5,7 +5,7 @@ A fully-local, unattended pipeline for Apple Voice Memos that:
 - Copies new `.m4a` recordings from the protected Voice Memos container
 - Transcribes via the **MacWhisper CLI** (`mw transcribe`)
 - Archives audio as Opus (`audio.opus`)
-- Generates a daily Markdown summary + a one-line “themes” tag list via a local LLM (LM Studio)
+- Generates a daily Markdown summary + a one-line “themes” tag list via a local LLM (llama.cpp)
 - Maintains a simple `index.md`
 - Writes outputs directly to iCloud Drive for multi-device access
 
@@ -43,9 +43,9 @@ If you want the full design notes, see `plan.md`.
   - Verify with: `mw version`
   - Optional: choose a default model in MacWhisper, or set `MACWHISPER_MODEL` for this pipeline
 - **Ruby** at: `~/.rubies/ruby-current/bin/ruby`
-- **LM Studio** running an OpenAI-compatible server at:
-  - `http://localhost:1234/v1/chat/completions`
-  - model name is configured in `pipeline.rb` (`LLM_MODEL`)
+- **llama.cpp**, with `llama-server` installed at `/opt/homebrew/bin/llama-server`
+  - The pipeline manages the server process and uses its OpenAI-compatible endpoint
+  - The configured model is `unsloth/gemma-4-31B-it-GGUF:UD-Q5_K_XL`
 
 ## Install
 
@@ -60,7 +60,7 @@ This will:
 - compile the Zig launcher and embed it into `VoiceNotesPipeline.app` before signing
 - ad-hoc sign `VoiceNotesPipeline.app` (stable signature for TCC)
 - copy the app to `~/Library/Application Support/VoiceNotesPipeline.app`
-- install the LaunchAgent plist to `~/Library/LaunchAgents/`
+- install the pipeline LaunchAgent plist to `~/Library/LaunchAgents/`
 - create workspace directories under `~/Library/Application Support/VoiceNotesPipeline/`
 - symlink your checkout to `~/Library/Application Support/VoiceNotesPipeline/pipeline` so the app can find `pipeline.rb`
 
@@ -70,9 +70,20 @@ This will:
   `~/Library/Application Support/VoiceNotesPipeline.app`
 - **iCloud Drive access**: typically prompted/recorded on first run; ensure iCloud Drive is enabled
 
-3) Ensure your local LLM is running:
+3) Pre-download the LLM (recommended):
 
-- Start LM Studio server so `pipeline.rb` can reach `http://localhost:1234/v1/chat/completions`
+The model is approximately 22 GB. Populate llama.cpp's shared model cache in advance so the first scheduled pipeline run does not have to download it:
+
+```bash
+/opt/homebrew/bin/llama-cli \
+  -hf unsloth/gemma-4-31B-it-GGUF:UD-Q5_K_XL \
+  --no-mmproj \
+  --single-turn \
+  --prompt " " \
+  --predict 0
+```
+
+This command downloads and briefly loads the model, then exits without generating tokens. The pipeline manages `llama-server` itself; do not leave a separate server running.
 
 ## Run
 
@@ -94,13 +105,14 @@ Note: running `pipeline.rb` directly from Terminal changes the macOS “responsi
 
 ### Scheduled run (launchd)
 
-Load the LaunchAgent:
+Load the pipeline LaunchAgent:
 
 ```bash
-launchctl load "$HOME/Library/LaunchAgents/com.voicenotes.llm.pipeline.plist"
+launchctl bootstrap "gui/$(id -u)" \
+  "$HOME/Library/LaunchAgents/com.voicenotes.llm.pipeline.plist"
 ```
 
-The plist is configured to run **every 2 hours between 08:00 and 00:00 inclusive** (08:00, 10:00, …, 22:00, 00:00). Missed runs (e.g. asleep) are skipped.
+The pipeline plist is configured to run **every 2 hours between 08:00 and 00:00 inclusive** (08:00, 10:00, …, 22:00, 00:00). Missed runs (e.g. asleep) are skipped. `llama-server` only runs during a pipeline execution that actually needs LLM inference.
 
 ## Output format
 
@@ -188,6 +200,11 @@ Environment variables:
 | `CLOUD_RECORDINGS_DB` | Path to Voice Memos database for folder lookup | `~/Library/Group Containers/group.com.apple.VoiceMemos.shared/CloudRecordings.db` |
 | `MACWHISPER_CLI` | Path to the MacWhisper CLI executable | `/usr/local/bin/mw` |
 | `MACWHISPER_MODEL` | Optional per-run model override (from `mw models list`); empty uses MacWhisper's active model | (empty) |
+| `LLAMA_SERVER_BIN` | Path to the managed llama.cpp server executable | `/opt/homebrew/bin/llama-server` |
+| `LLAMA_SERVER_HF_MODEL` | Hugging Face model and quantization passed to `-hf` | `unsloth/gemma-4-31B-it-GGUF:UD-Q5_K_XL` |
+| `LLAMA_SERVER_PORT` | Local port for the managed server | `9931` |
+| `LLAMA_SERVER_START_TIMEOUT` | Seconds to wait for model download/loading and server readiness | `1800` |
+| `LLM_MODEL` | Model alias sent to the OpenAI-compatible API | `gemma-4-31b-it` |
 
 ## Prompts
 
@@ -219,5 +236,7 @@ This file lives outside the repo, so it should not be committed to VCS.
 - **Model errors**: run `mw models list` and set `MACWHISPER_MODEL` to an installed model ID, or leave it empty to use MacWhisper's active model.
 - **Pipeline says it’s already running**: delete the stale lockfile after confirming nothing is running:  
   `~/Library/Application Support/VoiceNotesPipeline/state/lockfile`
-- **LLM failures**: ensure LM Studio server is reachable at `http://localhost:1234` and the configured model name in `pipeline.rb` matches what LM Studio exposes.
+- **LLM failures**: inspect `pipeline.log` and `llama-server.stderr.log` under `~/Library/Application Support/VoiceNotesPipeline/logs/`.
+- **Port 9931 already in use**: stop any manually running `llama-server`, or set `LLAMA_SERVER_PORT` to another unused local port.
+- **Initial model download/load exceeds 30 minutes**: pre-download the model or increase `LLAMA_SERVER_START_TIMEOUT`.
 

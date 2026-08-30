@@ -116,6 +116,10 @@ if [[ ! -x "/usr/local/bin/mw" ]]; then
     missing+=("MacWhisper CLI (/usr/local/bin/mw; install from MacWhisper → Settings → Advanced)")
 fi
 
+if [[ ! -x "/opt/homebrew/bin/llama-server" ]]; then
+    missing+=("llama-server (/opt/homebrew/bin/llama-server; install llama.cpp)")
+fi
+
 if [[ ${#missing[@]} -gt 0 ]]; then
     echo "   Missing dependencies:"
     for dep in "${missing[@]}"; do
@@ -141,15 +145,12 @@ echo "   - In MacWhisper → Settings → Advanced, install the Command-Line Too
 echo "   - Verify: /usr/local/bin/mw version"
 echo "   - Optional: set MACWHISPER_MODEL to a model ID from '/usr/local/bin/mw models list'"
 echo
-echo "4. Ensure LM Studio is running with the Qwen model loaded"
-echo "   API endpoint: http://localhost:1234/v1/chat/completions"
-echo
-echo "5. Load the LaunchAgent to enable scheduled runs:"
+echo "4. Load the pipeline LaunchAgent to enable scheduled runs:"
 echo "   launchctl bootstrap \"gui/$(id -u)\" \"$HOME/Library/LaunchAgents/${PLIST_NAME}\""
 echo
-echo "6. To test manually:"
+echo "5. To test manually:"
 echo "   ${HOME}/Library/Application Support/VoiceNotesPipeline.app/Contents/MacOS/VoiceNotesPipeline"
 echo
-echo "7. To run just the Ruby pipeline (for testing):"
+echo "6. To run just the Ruby pipeline (for testing):"
 echo "   ${SCRIPT_DIR}/pipeline.rb"
 echo

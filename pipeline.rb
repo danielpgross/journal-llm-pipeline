@@ -78,9 +78,18 @@ MACWHISPER_CLI = ENV.fetch('MACWHISPER_CLI', '/usr/local/bin/mw')
 # Leave empty to use the active model/settings from the MacWhisper app.
 MACWHISPER_MODEL = ENV.fetch('MACWHISPER_MODEL', '').strip
 
-# LM Studio API (OpenAI-compatible)
-LLM_API_URL = 'http://localhost:1234/v1/chat/completions'
-LLM_MODEL   = 'gemma-4-31b-it'
+# llama.cpp server (OpenAI-compatible API). It is started lazily on the first
+# LLM request, reused for the rest of that pipeline run, and stopped on exit.
+LLAMA_SERVER_BIN = ENV.fetch('LLAMA_SERVER_BIN', '/opt/homebrew/bin/llama-server').strip
+LLAMA_SERVER_HF_MODEL = ENV.fetch('LLAMA_SERVER_HF_MODEL', 'unsloth/gemma-4-31B-it-GGUF:UD-Q5_K_XL').strip
+LLAMA_SERVER_HOST = '127.0.0.1'
+LLAMA_SERVER_PORT = Integer(ENV.fetch('LLAMA_SERVER_PORT', '9931'), 10)
+LLAMA_SERVER_START_TIMEOUT = Integer(ENV.fetch('LLAMA_SERVER_START_TIMEOUT', '1800'), 10)
+LLAMA_SERVER_STDOUT_LOG = File.join(LOGS_DIR, 'llama-server.stdout.log')
+LLAMA_SERVER_STDERR_LOG = File.join(LOGS_DIR, 'llama-server.stderr.log')
+LLM_MODEL = ENV.fetch('LLM_MODEL', 'gemma-4-31b-it').strip
+LLM_API_URL = "http://#{LLAMA_SERVER_HOST}:#{LLAMA_SERVER_PORT}/v1/chat/completions"
+LLAMA_SERVER_HEALTH_URL = "http://#{LLAMA_SERVER_HOST}:#{LLAMA_SERVER_PORT}/health"
 
 #######################################
 # LOGGING
@@ -512,7 +521,144 @@ def clamp(min_value, max_value, value)
   [[value, min_value].max, max_value].min
 end
 
+def llama_server_health_status
+  uri = URI(LLAMA_SERVER_HEALTH_URL)
+  http = Net::HTTP.new(uri.host, uri.port)
+  http.open_timeout = 1
+  http.read_timeout = 2
+  response = http.request(Net::HTTP::Get.new(uri.request_uri))
+  response.code.to_i
+rescue StandardError
+  nil
+end
+
+def start_llama_server
+  if @llama_server_pid
+    return true if llama_server_health_status == 200
+
+    log_error('Managed llama-server stopped responding during this pipeline run')
+    stop_llama_server
+    @llama_server_start_failed = true
+    return false
+  end
+
+  return false if @llama_server_start_failed
+
+  unless File.executable?(LLAMA_SERVER_BIN)
+    log_error("llama-server executable not found: #{LLAMA_SERVER_BIN}")
+    @llama_server_start_failed = true
+    return false
+  end
+
+  existing_status = llama_server_health_status
+  unless existing_status.nil?
+    log_error("Port #{LLAMA_SERVER_PORT} already has an HTTP server (health status #{existing_status}); refusing to start llama-server")
+    @llama_server_start_failed = true
+    return false
+  end
+
+  FileUtils.mkdir_p(LOGS_DIR)
+  llama_server_cmd = <<~CMD
+    exec "#{LLAMA_SERVER_BIN}" \
+      -hf "#{LLAMA_SERVER_HF_MODEL}" \
+      --alias "#{LLM_MODEL}" \
+      --host "#{LLAMA_SERVER_HOST}" \
+      --port "#{LLAMA_SERVER_PORT}" \
+      --no-mmproj \
+      -c 24576 \
+      -ngl 99 \
+      --parallel 1 \
+      --flash-attn on \
+      --cache-type-k q8_0 \
+      --cache-type-v q8_0 \
+      -b 256 \
+      -ub 128
+  CMD
+
+  log("Starting llama-server (model=#{LLAMA_SERVER_HF_MODEL}, port=#{LLAMA_SERVER_PORT})")
+  @llama_server_pid = Process.spawn(
+    llama_server_cmd,
+    out: [LLAMA_SERVER_STDOUT_LOG, 'a'],
+    err: [LLAMA_SERVER_STDERR_LOG, 'a']
+  )
+
+  started_at = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+  deadline = started_at + LLAMA_SERVER_START_TIMEOUT
+
+  loop do
+    exited = Process.waitpid2(@llama_server_pid, Process::WNOHANG)
+    unless exited.nil?
+      status = exited.last
+      @llama_server_pid = nil
+      @llama_server_start_failed = true
+      log_error("llama-server exited before becoming ready: #{status.inspect}; see #{LLAMA_SERVER_STDERR_LOG}")
+      return false
+    end
+
+    if llama_server_health_status == 200
+      elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started_at
+      log("llama-server ready (PID: #{@llama_server_pid}, load time: #{elapsed.round(1)}s)")
+      return true
+    end
+
+    if Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
+      log_error("llama-server did not become ready within #{LLAMA_SERVER_START_TIMEOUT}s")
+      stop_llama_server
+      @llama_server_start_failed = true
+      return false
+    end
+
+    sleep 1
+  end
+rescue StandardError => e
+  log_error("Failed to start llama-server: #{e.class}: #{e.message}")
+  stop_llama_server
+  @llama_server_start_failed = true
+  false
+end
+
+def stop_llama_server
+  pid = @llama_server_pid
+  return if pid.nil?
+
+  # Clear first so cleanup is idempotent if an exception or signal re-enters it.
+  @llama_server_pid = nil
+  log("Stopping llama-server (PID: #{pid})")
+
+  begin
+    Process.kill('TERM', pid)
+  rescue Errno::ESRCH
+    # It exited before TERM; waitpid below will reap it if necessary.
+  end
+
+  deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 15
+  loop do
+    exited = Process.waitpid2(pid, Process::WNOHANG)
+    unless exited.nil?
+      log('llama-server stopped')
+      return
+    end
+    break if Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
+    sleep 0.1
+  end
+
+  log_error("llama-server did not stop after TERM; killing PID #{pid}")
+  begin
+    Process.kill('KILL', pid)
+  rescue Errno::ESRCH
+    # Already exited.
+  end
+  Process.waitpid(pid)
+  log('llama-server stopped')
+rescue Errno::ECHILD
+  log('llama-server stopped')
+rescue StandardError => e
+  log_error("Failed to stop llama-server PID #{pid}: #{e.class}: #{e.message}")
+end
+
 def call_llm(system_prompt, user_content)
+  return nil unless start_llama_server
+
   clean_system = sanitize_utf8(system_prompt)
   clean_user   = sanitize_utf8(user_content)
 
@@ -1028,6 +1174,7 @@ def main
     e.backtrace&.first(50)&.each { |line| log_error("  #{line}") }
     exit_code = 1
   ensure
+    stop_llama_server
     release_lock if lock_acquired
     log('==========================================')
     log("Pipeline completed (exit code: #{exit_code})")
