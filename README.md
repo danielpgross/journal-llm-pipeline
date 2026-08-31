@@ -114,6 +114,25 @@ launchctl bootstrap "gui/$(id -u)" \
 
 The pipeline plist is configured to run **every 2 hours between 08:00 and 00:00 inclusive** (08:00, 10:00, …, 22:00, 00:00). Missed runs (e.g. asleep) are skipped. `llama-server` only runs during a pipeline execution that actually needs LLM inference.
 
+## Standalone period rollups
+
+Generate one Markdown input for manual analysis by an external LLM from all journal transcripts in an inclusive date range:
+
+```bash
+ruby scripts/generate_rollup.rb \
+  --start-date 2026-01-01 \
+  --end-date 2026-03-31
+```
+
+Dates are required and must use `YYYY-MM-DD`. The script reads journals only; it does not ingest recordings, scan discussions, run the scheduled pipeline, start `llama-server`, or make an inference request. Optional flags are:
+
+- `--voice-notes-root PATH` — defaults to `~/Library/Mobile Documents/com~apple~CloudDocs/VoiceNotes`
+- `--output PATH` — defaults to `journal-rollup-<start>_to_<end>.md` in the current directory
+
+The output contains optional private context from `~/Library/Application Support/VoiceNotesPipeline/global_context.txt`, when nonempty, followed by `prompts/rollup_analysis_system.txt` and the dated transcripts. It sanitizes UTF-8, removes only a conservative set of unambiguous speech fillers, and collapses transcript whitespace without changing the source files. Writes are atomic, so repeating the same command replaces the default output.
+
+**Treat generated rollups as sensitive:** they can contain both private global context and complete journal transcripts. Because this command runs directly under Ruby, the terminal application invoking it must have permission to read the iCloud VoiceNotes directory; it does not inherit `VoiceNotesPipeline.app`'s TCC permissions.
+
 ## Output format
 
 The pipeline distinguishes between **journals** (personal single-speaker entries) and **discussions** (multi-speaker conversations).

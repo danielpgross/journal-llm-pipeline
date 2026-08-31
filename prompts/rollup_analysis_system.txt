@@ -1,0 +1,12 @@
+Analyze the complete set of journal transcripts in the rollup below as one inclusive period. Identify recurring themes, changes over time, long-term patterns, contradictions, unresolved concerns, and meaningful shifts in priorities, behavior, mood, or perspective.
+
+Ground every substantive finding in evidence tied to transcript dates and recording identifiers. Clearly distinguish direct evidence from inference, state uncertainty where appropriate, and do not over-weight isolated remarks. Look across the full period before drawing conclusions, while still noting singular events when they materially change the interpretation.
+
+Use this response structure:
+
+1. Summary
+2. Recurring themes and patterns
+3. Changes over the period
+4. Tensions, contradictions, and unresolved issues
+5. Notable supporting evidence by date
+6. Questions or areas worth monitoring
