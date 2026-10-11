@@ -74,9 +74,9 @@ CAFFEINATE  = '/usr/bin/caffeinate'
 
 # MacWhisper CLI transcription
 MACWHISPER_CLI = ENV.fetch('MACWHISPER_CLI', '/usr/local/bin/mw')
-# Optional per-run model override, e.g. "whisperkit:openai_whisper-small".
-# Leave empty to use the active model/settings from the MacWhisper app.
-MACWHISPER_MODEL = ENV.fetch('MACWHISPER_MODEL', '').strip
+# Use Qwen3-ASR 1.7B unless overridden with a model ID from `mw models list`.
+# Set explicitly to an empty string to use the active model from the MacWhisper app.
+MACWHISPER_MODEL = ENV.fetch('MACWHISPER_MODEL', 'qwen3-asr:qwen3-asr-1.7b').strip
 
 # llama.cpp server (OpenAI-compatible API). It is started lazily on the first
 # LLM request, reused for the rest of that pipeline run, and stopped on exit.

@@ -3,7 +3,7 @@
 A fully-local, unattended pipeline for Apple Voice Memos that:
 
 - Copies new `.m4a` recordings from the protected Voice Memos container
-- Transcribes via the **MacWhisper CLI** (`mw transcribe`)
+- Transcribes with **Qwen3-ASR 1.7B** via the **MacWhisper CLI** (`mw transcribe`)
 - Archives audio as Opus (`audio.opus`)
 - Generates a daily Markdown summary + a one-line “themes” tag list via a local LLM (llama.cpp)
 - Maintains a simple `index.md`
@@ -41,7 +41,9 @@ If you want the full design notes, see `plan.md`.
 - **MacWhisper Pro** with the command-line tool installed at `/usr/local/bin/mw`
   - Install it from **MacWhisper → Settings → Advanced → Command-Line Tool**
   - Verify with: `mw version`
-  - Optional: choose a default model in MacWhisper, or set `MACWHISPER_MODEL` for this pipeline
+  - Download **Qwen3-ASR 1.7B** in MacWhisper before running the pipeline
+  - Verify `mw models list` includes `qwen3-asr:qwen3-asr-1.7b`; the pipeline selects it per transcription without changing the app's active model
+  - Optional: set `MACWHISPER_MODEL` to another model ID, or explicitly set it to an empty string to use the app's active model
 - **Ruby** at: `~/.rubies/ruby-current/bin/ruby`
 - **llama.cpp**, with `llama-server` installed at `/opt/homebrew/bin/llama-server`
   - The pipeline manages the server process and uses its OpenAI-compatible endpoint
@@ -204,7 +206,7 @@ export DISCUSSION_FOLDER_UUIDS="DISCUSSION_UUID1,DISCUSSION_UUID2"
    ```
 
 4. **Move recordings** to your discussion folder in Voice Memos, and the pipeline will automatically:
-   - Transcribe via the MacWhisper CLI
+   - Transcribe with Qwen3-ASR 1.7B via the MacWhisper CLI
    - Generate per-recording summaries
    - Skip daily rollups and index updates
 
@@ -218,7 +220,7 @@ Environment variables:
 | `DISCUSSION_FOLDER_UUIDS` | Comma-separated Voice Memos folder UUIDs to treat as discussions | (empty = no discussions) |
 | `CLOUD_RECORDINGS_DB` | Path to Voice Memos database for folder lookup | `~/Library/Group Containers/group.com.apple.VoiceMemos.shared/CloudRecordings.db` |
 | `MACWHISPER_CLI` | Path to the MacWhisper CLI executable | `/usr/local/bin/mw` |
-| `MACWHISPER_MODEL` | Optional per-run model override (from `mw models list`); empty uses MacWhisper's active model | (empty) |
+| `MACWHISPER_MODEL` | Per-run model ID (from `mw models list`); explicitly empty uses MacWhisper's active model | `qwen3-asr:qwen3-asr-1.7b` |
 | `LLAMA_SERVER_BIN` | Path to the managed llama.cpp server executable | `/opt/homebrew/bin/llama-server` |
 | `LLAMA_SERVER_HF_MODEL` | Hugging Face model and quantization passed to `-hf` | `unsloth/gemma-4-31B-it-GGUF:UD-Q5_K_XL` |
 | `LLAMA_SERVER_PORT` | Local port for the managed server | `9931` |
@@ -252,7 +254,7 @@ This file lives outside the repo, so it should not be committed to VCS.
 - **Missing tools**: `install.sh` prints dependency checks; `pipeline.rb` expects:
   - `ffmpeg` at `/opt/homebrew/bin/ffmpeg`
 - **MacWhisper CLI missing**: install it from MacWhisper → Settings → Advanced, or set `MACWHISPER_CLI` to the `mw` path.
-- **Model errors**: run `mw models list` and set `MACWHISPER_MODEL` to an installed model ID, or leave it empty to use MacWhisper's active model.
+- **Model errors**: download Qwen3-ASR 1.7B in MacWhisper and verify `mw models list` includes `qwen3-asr:qwen3-asr-1.7b`. To override the default, set `MACWHISPER_MODEL` to another installed model ID, or explicitly set it to an empty string to use MacWhisper's active model.
 - **Pipeline says it’s already running**: delete the stale lockfile after confirming nothing is running:  
   `~/Library/Application Support/VoiceNotesPipeline/state/lockfile`
 - **LLM failures**: inspect `pipeline.log` and `llama-server.stderr.log` under `~/Library/Application Support/VoiceNotesPipeline/logs/`.
