@@ -85,6 +85,13 @@ LLAMA_SERVER_HF_MODEL = ENV.fetch('LLAMA_SERVER_HF_MODEL', 'unsloth/gemma-4-31B-
 LLAMA_SERVER_HOST = '127.0.0.1'
 LLAMA_SERVER_PORT = Integer(ENV.fetch('LLAMA_SERVER_PORT', '9931'), 10)
 LLAMA_SERVER_START_TIMEOUT = Integer(ENV.fetch('LLAMA_SERVER_START_TIMEOUT', '1800'), 10)
+LLAMA_SERVER_CTX_SIZE = Integer(ENV.fetch('LLAMA_SERVER_CTX_SIZE', '24576'), 10)
+LLAMA_SERVER_BATCH_SIZE = Integer(ENV.fetch('LLAMA_SERVER_BATCH_SIZE', '256'), 10)
+LLAMA_SERVER_UBATCH_SIZE = Integer(ENV.fetch('LLAMA_SERVER_UBATCH_SIZE', '128'), 10)
+# Avoid retaining old transcripts' KV snapshots in host RAM (upstream limit: 8 GiB).
+# This is separate from prefix reuse in the active slot, which stays enabled.
+LLAMA_SERVER_CACHE_RAM = Integer(ENV.fetch('LLAMA_SERVER_CACHE_RAM', '0'), 10)
+LLAMA_SERVER_REASONING = ENV.fetch('LLAMA_SERVER_REASONING', 'auto').strip
 LLAMA_SERVER_STDOUT_LOG = File.join(LOGS_DIR, 'llama-server.stdout.log')
 LLAMA_SERVER_STDERR_LOG = File.join(LOGS_DIR, 'llama-server.stderr.log')
 LLM_MODEL = ENV.fetch('LLM_MODEL', 'gemma-4-31b-it').strip
@@ -532,6 +539,28 @@ rescue StandardError
   nil
 end
 
+def llama_server_command
+  [
+    LLAMA_SERVER_BIN,
+    '-hf', LLAMA_SERVER_HF_MODEL,
+    '--alias', LLM_MODEL,
+    '--host', LLAMA_SERVER_HOST,
+    '--port', LLAMA_SERVER_PORT.to_s,
+    '--no-mmproj',
+    '-c', LLAMA_SERVER_CTX_SIZE.to_s,
+    '-ngl', '99',
+    '--parallel', '1',
+    '--flash-attn', 'on',
+    '--cache-type-k', 'q8_0',
+    '--cache-type-v', 'q8_0',
+    '--cache-ram', LLAMA_SERVER_CACHE_RAM.to_s,
+    '--cache-prompt',
+    '--reasoning', LLAMA_SERVER_REASONING,
+    '-b', LLAMA_SERVER_BATCH_SIZE.to_s,
+    '-ub', LLAMA_SERVER_UBATCH_SIZE.to_s
+  ]
+end
+
 def start_llama_server
   if @llama_server_pid
     return true if llama_server_health_status == 200
@@ -558,26 +587,11 @@ def start_llama_server
   end
 
   FileUtils.mkdir_p(LOGS_DIR)
-  llama_server_cmd = <<~CMD
-    exec "#{LLAMA_SERVER_BIN}" \
-      -hf "#{LLAMA_SERVER_HF_MODEL}" \
-      --alias "#{LLM_MODEL}" \
-      --host "#{LLAMA_SERVER_HOST}" \
-      --port "#{LLAMA_SERVER_PORT}" \
-      --no-mmproj \
-      -c 24576 \
-      -ngl 99 \
-      --parallel 1 \
-      --flash-attn on \
-      --cache-type-k q8_0 \
-      --cache-type-v q8_0 \
-      -b 256 \
-      -ub 128
-  CMD
-
-  log("Starting llama-server (model=#{LLAMA_SERVER_HF_MODEL}, port=#{LLAMA_SERVER_PORT})")
+  log("Starting llama-server (model=#{LLAMA_SERVER_HF_MODEL}, port=#{LLAMA_SERVER_PORT}, " \
+      "ctx=#{LLAMA_SERVER_CTX_SIZE}, batch=#{LLAMA_SERVER_BATCH_SIZE}, ubatch=#{LLAMA_SERVER_UBATCH_SIZE}, " \
+      "cache_ram=#{LLAMA_SERVER_CACHE_RAM} MiB, reasoning=#{LLAMA_SERVER_REASONING})")
   @llama_server_pid = Process.spawn(
-    llama_server_cmd,
+    *llama_server_command,
     out: [LLAMA_SERVER_STDOUT_LOG, 'a'],
     err: [LLAMA_SERVER_STDERR_LOG, 'a']
   )
@@ -684,7 +698,9 @@ def call_llm(system_prompt, user_content)
 
   begin
     log("LLM request start (#{uri.host}:#{uri.port}#{uri.path}, model=#{LLM_MODEL})")
+    started_at = Process.clock_gettime(Process::CLOCK_MONOTONIC)
     response = http.request(request)
+    elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started_at
     unless response.is_a?(Net::HTTPSuccess)
       body_preview = (response.body || '').to_s[0, 500]
       log_error("LLM API non-200: #{response.code} #{response.message}; body(0..500)=#{body_preview.inspect}")
@@ -693,6 +709,12 @@ def call_llm(system_prompt, user_content)
 
     body = response.body.to_s
     data = JSON.parse(body)
+    # Log only performance counters, never transcript/summary/reasoning content.
+    timings = (data['timings'] || {}).slice(
+      'cache_n', 'prompt_n', 'prompt_ms', 'prompt_per_second',
+      'predicted_n', 'predicted_ms', 'predicted_per_second'
+    )
+    log("LLM request complete (#{elapsed.round(1)}s, timings=#{timings.to_json})")
     data.dig('choices', 0, 'message', 'content')
   rescue StandardError => e
     log_error("LLM API call failed: #{e.class}: #{e.message}")

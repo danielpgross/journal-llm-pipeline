@@ -225,7 +225,25 @@ Environment variables:
 | `LLAMA_SERVER_HF_MODEL` | Hugging Face model and quantization passed to `-hf` | `unsloth/gemma-4-31B-it-GGUF:UD-Q5_K_XL` |
 | `LLAMA_SERVER_PORT` | Local port for the managed server | `9931` |
 | `LLAMA_SERVER_START_TIMEOUT` | Seconds to wait for model download/loading and server readiness | `1800` |
+| `LLAMA_SERVER_CTX_SIZE` | Context tokens shared by input and generated output | `24576` |
+| `LLAMA_SERVER_BATCH_SIZE` | Logical prompt-processing batch size | `256` |
+| `LLAMA_SERVER_UBATCH_SIZE` | Physical prompt-processing batch size (keep ≤ logical batch) | `128` |
+| `LLAMA_SERVER_CACHE_RAM` | Extra host-memory prompt cache limit, MiB (`0` disables; `-1` unlimited) | `0` |
+| `LLAMA_SERVER_REASONING` | Thinking mode: `auto`, `on`, or `off` | `auto` |
 | `LLM_MODEL` | Model alias sent to the OpenAI-compatible API | `gemma-4-31b-it` |
+
+### llama.cpp performance tuning
+
+The defaults target a 32 GB Apple Silicon Mac: full GPU offload for Gemma 4 31B, one request slot, Flash Attention, Q8 K/V cache, and no vision projector. The model/quantization, sampling, context size, batch sizes, and template-default reasoning behavior are unchanged.
+
+- **Avoid extra KV snapshots:** `--cache-ram 0` disables llama.cpp's additional host-memory prompt cache (upstream default limit: 8192 MiB; not an upfront allocation). Active-slot prefix reuse remains enabled via `--cache-prompt`. This favors memory headroom for our mostly single-pass transcripts over retaining old prompts. A nonzero cache may help workloads that repeatedly revisit earlier prompts.
+- **Measure before enlarging batches:** try batch/ubatch `512`/`256`, then `2048`/`512` if memory permits. Larger physical batches may improve prompt processing but need more working memory; they are not a guaranteed decoding-speed improvement. The conservative `256`/`128` defaults remain until benchmarked locally.
+- **Optional latency/quality tradeoff:** set `LLAMA_SERVER_REASONING=off` to avoid requested thinking tokens; compare summary quality before keeping it. `--reasoning-format none` is not equivalent: it merely leaves reasoning unparsed in the output.
+- **Context and measurement:** reduce `LLAMA_SERVER_CTX_SIZE` only if the longest transcript plus output fits. `pipeline.log` records startup settings/load time and each successful request's wall time, evaluated/cached prompt tokens, generated tokens, and prompt/generation tokens per second (when returned by the server), without logging successful response text. Compare equivalent inputs with similar cache hits; otherwise prompt-cache reuse can masquerade as a batch-size speedup.
+
+Flags and timing fields were checked against llama.cpp 0.6.0 (Homebrew `0.6.0_1`, build 11429, `d81235049`); the invocation also passed a `--help` smoke check without loading a model. No local throughput gain has been measured. MTP speculative decoding is another experiment, not enabled by default: a [published M3 Ultra benchmark](https://github.com/chanunc/local-llm-mac-studio/blob/main/docs/servers/llama-cpp-mtp/summary.md) found shallow drafting faster but deeper drafting slower; that does not establish a win on an M1 Pro.
+
+References: [llama-server options/API at the checked build](https://github.com/ggml-org/llama.cpp/blob/d81235049/tools/server/README.md), [host-memory caching design](https://github.com/ggml-org/llama.cpp/pull/16391), [Gemma 4 thinking](https://ai.google.dev/gemma/docs/capabilities/thinking).
 
 ## Prompts
 
