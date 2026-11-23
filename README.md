@@ -204,7 +204,7 @@ export DISCUSSION_FOLDER_UUIDS="DISCUSSION_UUID1,DISCUSSION_UUID2"
    ```
 
 4. **Move recordings** to your discussion folder in Voice Memos, and the pipeline will automatically:
-   - Transcribe via the MacWhisper CLI
+   - Transcribe via the MacWhisper CLI with speaker detection explicitly enabled (`--speakers`); journals retain MacWhisper's app setting
    - Generate per-recording summaries
    - Skip daily rollups and index updates
 

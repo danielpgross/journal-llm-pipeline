@@ -441,6 +441,7 @@ def transcribe_via_macwhisper(input_file, output_dir, is_discussion: false)
 
   kind_label = is_discussion ? 'discussion' : 'journal'
   cmd = [MACWHISPER_CLI, 'transcribe']
+  cmd << '--speakers' if is_discussion
   cmd += ['--model', MACWHISPER_MODEL] unless MACWHISPER_MODEL.empty?
   cmd << input_file
 
@@ -921,7 +922,8 @@ end
 
 # Ensure transcript exists, using first available audio source.
 # audio_candidates is an ordered list of paths to try (e.g., [inbox_m4a, archived_opus]).
-# is_discussion is used for logging/routing; MacWhisper CLI writes the transcript from stdout.
+# Discussions explicitly enable speaker detection; journals use MacWhisper's app setting.
+# MacWhisper CLI writes the transcript from stdout.
 # Returns true if transcript exists (or was successfully created), false on failure.
 def ensure_transcript(transcript_path, audio_candidates, is_discussion: false)
   return true if File.exist?(transcript_path)
