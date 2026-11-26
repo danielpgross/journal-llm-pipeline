@@ -23,6 +23,7 @@ If you want the full design notes, see `plan.md`.
 ## Paths (important)
 
 - **Voice Memos input (protected)**: `~/Library/Group Containers/group.com.apple.VoiceMemos.shared/Recordings/`
+  - Folder lookup database: `CloudRecordings.db` in this directory (fixed path in `pipeline.rb`).
 - **Local workspace**: `~/Library/Application Support/VoiceNotesPipeline/`
   - `inbox/` (staging; `.m4a` copies land here)
   - `logs/` (`pipeline.log`, `errors.log`)
@@ -46,6 +47,11 @@ If you want the full design notes, see `plan.md`.
 - **llama.cpp**, with `llama-server` installed at `/opt/homebrew/bin/llama-server`
   - The pipeline manages the server process and uses its OpenAI-compatible endpoint
   - The configured model is `unsloth/gemma-4-31B-it-GGUF:UD-Q5_K_XL`
+
+## iPhone and iCloud setup
+
+- On the iPhone, go to **Settings → Apps → Voice Memos → Recording Mode → Mono** (where available). Spatial Audio recordings may use the `.qta` format, which the pipeline does not currently support; it scans only `.m4a` files. Changing the recording mode applies to new recordings, not existing ones. See [Apple's Voice Memos recording guide](https://support.apple.com/guide/iphone/iph4d2a39a3b/ios).
+- Enable Voice Memos in iCloud settings on the iPhone and Mac, using the same Apple Account. If Voice Memos is missing from the Mac's iCloud settings, open the Voice Memos app first, then check the settings again. Enable iCloud Drive on the Mac for pipeline outputs. See [Apple's synchronization guide](https://support.apple.com/guide/voice-memos/vma6cc4d0571/mac).
 
 ## Install
 
@@ -192,13 +198,13 @@ Anything not in either list is ignored.
 
 Find folder UUIDs from the CloudRecordings database:
 
-1. **Create a folder in Voice Memos** (iOS/macOS) for discussions
+1. **Create a folder in Voice Memos** (iOS/macOS) for journals or discussions
 2. **Find the folder's UUID** in the CloudRecordings database:
    ```bash
-   sqlite3 -readonly ~/Library/Group\ Containers/group.com.apple.VoiceMemos.shared/CloudRecordings.db \
-     "SELECT ZUUID AS folder_uuid, ZCUSTOMLABEL FROM ZFOLDER;"
+   sqlite3 -readonly ~/Library/Group\ Containers/group.com.apple.VoiceMemos.shared/Recordings/CloudRecordings.db \
+     "SELECT ZUUID FROM ZFOLDER;"
    ```
-   Note: Folder names in the database may be encrypted; use the UUID (`folder_uuid` / `ZUUID`) as the stable key.
+   Folder labels may be encrypted or unavailable (`ZFOLDER.ZCUSTOMLABEL` is absent on some systems). Compare the UUID list before and after creating a folder if necessary. Terminal may require temporary Full Disk Access for this read-only query; revoke it afterward if no longer needed.
 
 ### Configuring journals/discussions
 
@@ -231,7 +237,6 @@ Environment variables:
 |----------|-------------|---------|
 | `JOURNAL_FOLDER_UUIDS` | Comma-separated Voice Memos folder UUIDs to treat as journals | (empty = process nothing) |
 | `DISCUSSION_FOLDER_UUIDS` | Comma-separated Voice Memos folder UUIDs to treat as discussions | (empty = no discussions) |
-| `CLOUD_RECORDINGS_DB` | Path to Voice Memos database for folder lookup | `~/Library/Group Containers/group.com.apple.VoiceMemos.shared/CloudRecordings.db` |
 | `MACWHISPER_CLI` | Path to the MacWhisper CLI executable | `/usr/local/bin/mw` |
 | `MACWHISPER_MODEL` | Optional per-run model override (from `mw models list`); empty uses MacWhisper's active model | (empty) |
 | `LLAMA_SERVER_BIN` | Path to the managed llama.cpp server executable | `/opt/homebrew/bin/llama-server` |
