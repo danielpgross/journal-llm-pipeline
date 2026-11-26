@@ -85,6 +85,21 @@ The model is approximately 22 GB. Populate llama.cpp's shared model cache in adv
 
 This command downloads and briefly loads the model, then exits without generating tokens. The pipeline manages `llama-server` itself; do not leave a separate server running.
 
+### Optional: use a shared local GGUF model
+
+To reuse the same model weights from multiple macOS accounts, place the GGUF file in a shared location readable by both accounts (for example, `/Users/Shared/VoiceNotesPipeline/models/`). Keep the model files writable only by their owner or administrator. Only share model weights, not journal data, logs, or private context.
+
+Set this variable in each account's shell before running the installed launcher:
+
+```bash
+export LLAMA_SERVER_MODEL_PATH="/Users/Shared/VoiceNotesPipeline/models/gemma-4-31b-it.gguf"
+"$HOME/Library/Application Support/VoiceNotesPipeline.app/Contents/MacOS/VoiceNotesPipeline"
+```
+
+Use the actual filename of your GGUF model. If the model is split into multiple GGUF shards, keep them together and point to the first shard. Configure your journal/discussion folder UUIDs as usual for manual runs. For LaunchAgent runs, set the same variable in its `EnvironmentVariables` dictionary instead.
+
+When set, the pipeline passes `-m` with this local file instead of `-hf`, and no Hugging Face model download is needed. An unreadable or missing file causes LLM startup to fail rather than silently downloading a different model. If unset or empty, the existing `LLAMA_SERVER_HF_MODEL` behavior is unchanged. Run only one pipeline at a time when sharing a memory-constrained Mac; this setting does not coordinate concurrent runs.
+
 ## Run
 
 ### Manual run (recommended for first test)
@@ -220,7 +235,8 @@ Environment variables:
 | `MACWHISPER_CLI` | Path to the MacWhisper CLI executable | `/usr/local/bin/mw` |
 | `MACWHISPER_MODEL` | Optional per-run model override (from `mw models list`); empty uses MacWhisper's active model | (empty) |
 | `LLAMA_SERVER_BIN` | Path to the managed llama.cpp server executable | `/opt/homebrew/bin/llama-server` |
-| `LLAMA_SERVER_HF_MODEL` | Hugging Face model and quantization passed to `-hf` | `unsloth/gemma-4-31B-it-GGUF:UD-Q5_K_XL` |
+| `LLAMA_SERVER_HF_MODEL` | Hugging Face model and quantization passed to `-hf` when no local model path is configured | `unsloth/gemma-4-31B-it-GGUF:UD-Q5_K_XL` |
+| `LLAMA_SERVER_MODEL_PATH` | Optional local GGUF file passed to `-m` (takes precedence over `LLAMA_SERVER_HF_MODEL`) | (empty) |
 | `LLAMA_SERVER_PORT` | Local port for the managed server | `9931` |
 | `LLAMA_SERVER_START_TIMEOUT` | Seconds to wait for model download/loading and server readiness | `1800` |
 | `LLAMA_SERVER_CTX_SIZE` | Context tokens shared by input and generated output | `24576` |

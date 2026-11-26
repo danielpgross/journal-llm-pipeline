@@ -82,6 +82,7 @@ MACWHISPER_MODEL = ENV.fetch('MACWHISPER_MODEL', '').strip
 # LLM request, reused for the rest of that pipeline run, and stopped on exit.
 LLAMA_SERVER_BIN = ENV.fetch('LLAMA_SERVER_BIN', '/opt/homebrew/bin/llama-server').strip
 LLAMA_SERVER_HF_MODEL = ENV.fetch('LLAMA_SERVER_HF_MODEL', 'unsloth/gemma-4-31B-it-GGUF:UD-Q5_K_XL').strip
+LLAMA_SERVER_MODEL_PATH = ENV.fetch('LLAMA_SERVER_MODEL_PATH', '').strip.then { |path| path.empty? ? nil : File.expand_path(path) }
 LLAMA_SERVER_HOST = '127.0.0.1'
 LLAMA_SERVER_PORT = Integer(ENV.fetch('LLAMA_SERVER_PORT', '9931'), 10)
 LLAMA_SERVER_START_TIMEOUT = Integer(ENV.fetch('LLAMA_SERVER_START_TIMEOUT', '1800'), 10)
@@ -543,7 +544,7 @@ end
 def llama_server_command
   [
     LLAMA_SERVER_BIN,
-    '-hf', LLAMA_SERVER_HF_MODEL,
+    *(LLAMA_SERVER_MODEL_PATH ? ['-m', LLAMA_SERVER_MODEL_PATH] : ['-hf', LLAMA_SERVER_HF_MODEL]),
     '--alias', LLM_MODEL,
     '--host', LLAMA_SERVER_HOST,
     '--port', LLAMA_SERVER_PORT.to_s,
@@ -580,6 +581,12 @@ def start_llama_server
     return false
   end
 
+  if LLAMA_SERVER_MODEL_PATH && !(File.file?(LLAMA_SERVER_MODEL_PATH) && File.readable?(LLAMA_SERVER_MODEL_PATH))
+    log_error("Local LLM model is not a readable file: #{LLAMA_SERVER_MODEL_PATH}")
+    @llama_server_start_failed = true
+    return false
+  end
+
   existing_status = llama_server_health_status
   unless existing_status.nil?
     log_error("Port #{LLAMA_SERVER_PORT} already has an HTTP server (health status #{existing_status}); refusing to start llama-server")
@@ -588,7 +595,7 @@ def start_llama_server
   end
 
   FileUtils.mkdir_p(LOGS_DIR)
-  log("Starting llama-server (model=#{LLAMA_SERVER_HF_MODEL}, port=#{LLAMA_SERVER_PORT}, " \
+  log("Starting llama-server (model=#{LLAMA_SERVER_MODEL_PATH || LLAMA_SERVER_HF_MODEL}, port=#{LLAMA_SERVER_PORT}, " \
       "ctx=#{LLAMA_SERVER_CTX_SIZE}, batch=#{LLAMA_SERVER_BATCH_SIZE}, ubatch=#{LLAMA_SERVER_UBATCH_SIZE}, " \
       "cache_ram=#{LLAMA_SERVER_CACHE_RAM} MiB, reasoning=#{LLAMA_SERVER_REASONING})")
   @llama_server_pid = Process.spawn(
