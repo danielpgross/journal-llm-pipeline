@@ -166,6 +166,30 @@ class SensitiveWordRedactorTest < Minitest::Test
     assert_equal 'header', custom_settings['quietStartup']
   end
 
+  def test_launcher_preserves_editor_and_visual_env_and_path
+    fake_bin = File.join(@tmp, 'editor-bin')
+    FileUtils.mkdir_p(fake_bin)
+    fake_editor = File.join(fake_bin, 'myeditor')
+    File.write(fake_editor, "#!/bin/sh\nexit 0\n")
+    File.chmod(0o755, fake_editor)
+
+    orig = { 'EDITOR' => ENV['EDITOR'], 'VISUAL' => ENV['VISUAL'], 'PATH' => ENV['PATH'] }
+    begin
+      ENV['EDITOR'] = 'myeditor -nw'
+      ENV['VISUAL'] = 'myeditor --wait'
+      ENV['PATH'] = "#{fake_bin}:#{orig['PATH']}"
+
+      launcher = JournalAnalysisLauncher.new(['--adhoc', '--agent-dir', File.join(@tmp, 'pi')])
+      env = launcher.send(:build_sanitized_env, File.join(@tmp, 'pi'), { 'XAI_API_KEY' => 'k' })
+
+      assert_equal 'myeditor -nw', env['EDITOR']
+      assert_equal 'myeditor --wait', env['VISUAL']
+      assert_includes env['PATH'].split(File::PATH_SEPARATOR), fake_bin
+    ensure
+      orig.each { |k, v| v.nil? ? ENV.delete(k) : ENV[k] = v }
+    end
+  end
+
   private
 
   def write_file(name, content)

@@ -545,14 +545,29 @@ class JournalAnalysisLauncher
   end
 
   def build_sanitized_env(agent_dir, backend_env)
-    env = runtime_env('nono', 'pi', 'node').merge(backend_env).merge(
+    editor_cmds = %w[EDITOR VISUAL].map { |k| editor_command(ENV[k]) }.compact
+    env = runtime_env('nono', 'pi', 'node', *editor_cmds).merge(backend_env).merge(
       'PI_CODING_AGENT_DIR' => agent_dir,
       'PI_TELEMETRY' => '0',
       'PI_OFFLINE' => '1'
     )
-    tmpdir = ENV['TMPDIR'].to_s
-    env['TMPDIR'] = tmpdir unless tmpdir.empty?
+    %w[TMPDIR EDITOR VISUAL].each do |key|
+      val = ENV[key].to_s
+      env[key] = val unless val.empty?
+    end
     env
+  end
+
+  def editor_command(value)
+    str = value.to_s.strip
+    return nil if str.empty?
+
+    cmd = Shellwords.split(str).first
+    return nil if cmd.nil? || cmd.empty? || cmd.include?('/')
+
+    cmd
+  rescue ArgumentError
+    nil
   end
 
   def build_launch_command(agent_dir, system_prompt_path, ext_path, read_grants, bypass_grants)
