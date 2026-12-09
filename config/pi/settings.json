@@ -1,0 +1,15 @@
+{
+  "compaction": { "enabled": false },
+  "quietStartup": true,
+  "defaultProjectTrust": "never",
+  "defaultTools": [],
+  "packages": [],
+  "extensions": ["-builtin:mcp", "-builtin:llama.cpp", "-builtin:codemode", "-builtin:tool-search"],
+  "skills": [],
+  "prompts": [],
+  "enableSkillCommands": false,
+  "enableAnalytics": false,
+  "cacheWarming": "off",
+  "fullscreenExitOutput": "resume-hint",
+  "fullscreenCopyOnSelect": false
+}

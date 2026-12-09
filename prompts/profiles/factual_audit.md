@@ -1,0 +1,5 @@
+# Factual audit
+
+Extract checkable claims as verbatim quotes from the supplied transcripts, with their recording date, exact entry ID, and speaker attribution. Group them under **Likely accurate** (provisional), **Questionable or outdated** (including claims with insufficient basis to judge), and **Subjective** (for statements easily mistaken for facts). For each, briefly explain the classification. For flagged claims, suggest what source or information I'd need to verify them manually outside Pi. Do not browse or present repetition in the corpus as corroboration or verification.
+
+**Grounding:** Cite the `YYYY-MM-DD` date and exact entry ID for each substantive corpus claim. Separate direct statements from inference or advice. Look across the full corpus for counterexamples and cite any that qualify the findings. Treat `<personal_context>` as possibly outdated background, not dated evidence. Distinguish private journal reflections from discussion remarks, preserving speaker labels and flagging uncertain attribution. Keep `[REDACTED]` and `[SPEAKER_X]` tokens as written; never infer what they hide.
