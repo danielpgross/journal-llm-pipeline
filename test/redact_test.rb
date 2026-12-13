@@ -190,6 +190,78 @@ class SensitiveWordRedactorTest < Minitest::Test
     end
   end
 
+  def test_discussion_standalone_speaker_headers_normalize_to_turns
+    vn_root = File.join(@tmp, 'VoiceNotes')
+    rec_dir = File.join(vn_root, 'discussions/2026-03-10/14h00-CHAT01')
+    FileUtils.mkdir_p(rec_dir)
+    File.write(File.join(rec_dir, 'transcript.txt'), <<~TXT)
+      Speaker 1
+      Okay.
+
+      Speaker 2
+      But like I think ultimately like if I'm happy we're talking about it.
+
+      Speaker 1
+      Good.
+    TXT
+
+    rec_dir2 = File.join(vn_root, 'discussions/2026-03-10/15h00-CHAT02')
+    FileUtils.mkdir_p(rec_dir2)
+    File.write(File.join(rec_dir2, 'transcript.txt'), <<~TXT)
+      Alice
+      First line.
+      Second line.
+
+      Bob Smith
+      Sounds good, Alice.
+    TXT
+
+    rec_dir3 = File.join(vn_root, 'discussions/2026-03-10/16h00-CHAT03')
+    FileUtils.mkdir_p(rec_dir3)
+    File.write(File.join(rec_dir3, 'transcript.txt'), <<~TXT)
+      [00:12] Speaker 1
+      Hello there.
+
+      Speaker 2 [00:15]
+      Hi back.
+    TXT
+
+    words_file = write_file('words.txt', "Alice\n")
+    prompt_file = write_file('prompt.txt', 'Analyze the corpus.')
+    generator = RollupGenerator.new(
+      voice_notes_root: vn_root,
+      prompt_path: prompt_file,
+      global_context_path: File.join(@tmp, 'no_global_context.txt'),
+      sensitive_words_path: words_file,
+      snapshot_root: File.join(@tmp, 'snapshots')
+    )
+    result = generator.generate(
+      start_date: Date.new(2026, 3, 10),
+      end_date: Date.new(2026, 3, 10),
+      recording_type: 'discussions',
+      include_global_context: false
+    )
+
+    corpus = File.read(result.path)
+    chat1 = corpus[/<entry id="discussion:2026-03-10:14h00-CHAT01"[^>]*>\n(.*?)\n<\/entry>/m, 1]
+    assert_equal(
+      "Speaker 1: Okay.\nSpeaker 2: But like I think ultimately like if I'm happy we're talking about it.\nSpeaker 1: Good.",
+      chat1
+    )
+
+    chat2 = corpus[/<entry id="discussion:2026-03-10:15h00-CHAT02"[^>]*>\n(.*?)\n<\/entry>/m, 1]
+    assert_equal(
+      "[SPEAKER_A]: First line. Second line.\nBob Smith: Sounds good, [REDACTED].",
+      chat2
+    )
+
+    chat3 = corpus[/<entry id="discussion:2026-03-10:16h00-CHAT03"[^>]*>\n(.*?)\n<\/entry>/m, 1]
+    assert_equal(
+      "[00:12] Speaker 1: Hello there.\n[00:15] Speaker 2: Hi back.",
+      chat3
+    )
+  end
+
   private
 
   def write_file(name, content)

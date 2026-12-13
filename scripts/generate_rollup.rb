@@ -27,7 +27,10 @@ class RollupGenerator
   TYPE_OPTIONS = (RECORDING_TYPES.keys + ['both']).freeze
   TOKEN_WARNING_THRESHOLD = 420_000
   FILLER_PATTERN = /\b(?:um+|uh+|erm|er+|hm+)\b/i.freeze
-  SPEAKER_LINE = /\A[[:blank:]]*(?:(\[\d{1,2}:\d{2}(?::\d{2})?(?:[.,]\d+)?\])[[:blank:]]*)?([^:.!?]{1,60}):(?:[[:blank:]]+(.*)|[[:blank:]]*)\z/.freeze
+  TIMESTAMP_PATTERN = '\[\d{1,2}:\d{2}(?::\d{2})?(?:[.,]\d+)?\]'
+  SPEAKER_LINE = /\A[[:blank:]]*(?:(#{TIMESTAMP_PATTERN})[[:blank:]]*)?([^:.!?]{1,60}):(?:[[:blank:]]+(.*)|[[:blank:]]*)\z/.freeze
+  STANDALONE_SPEAKER_LINE = /\A[[:blank:]]*(?:(#{TIMESTAMP_PATTERN})[[:blank:]]+)?(Speaker(?:[[:blank:]]+|_)[[:alnum:]_-]+)(?:[[:blank:]]+(#{TIMESTAMP_PATTERN}))?[[:blank:]]*\z/i.freeze
+  STANDALONE_NAMED_SPEAKER_LINE = /\A[[:blank:]]*(?:(#{TIMESTAMP_PATTERN})[[:blank:]]+)?([[:upper:]][[:alnum:]'._-]*(?:[[:blank:]]+[[:upper:]][[:alnum:]'._-]*){0,2})(?:[[:blank:]]+(#{TIMESTAMP_PATTERN}))?[[:blank:]]*\z/.freeze
   XML_ENTITIES = { '&' => '&amp;', '<' => '&lt;', '>' => '&gt;', '"' => '&quot;' }.freeze
 
   Entry = Struct.new(:date, :recording_id, :path, :type, keyword_init: true) do
@@ -291,6 +294,8 @@ class RollupGenerator
 
   def clean_discussion(transcript, redactor)
     text = self.class.sanitize_utf8(transcript).gsub(/\r\n?/, "\n")
+    lines = text.lines
+    use_named_blocks = named_speaker_blocks?(lines)
     aliases = {} # Speaker labels are local to a recording, not global identities.
     turns = []
     prefix = nil
@@ -302,20 +307,65 @@ class RollupGenerator
       body.clear
     end
 
-    text.each_line do |line|
-      label = SPEAKER_LINE.match(line.chomp)
-      if label && label[2].match?(/[[:alpha:]]/)
+    lines.each_with_index do |line, idx|
+      raw_line = line.chomp
+      at_block_start = idx.zero? || lines[idx - 1].strip.empty?
+      parsed = parse_speaker_line(raw_line, allow_named_header: use_named_blocks && at_block_start)
+      if parsed
         flush_turn.call
-        timestamp = label[1] && redactor.redact(label[1])
-        speaker = redactor.speaker(trim_space(label[2]), aliases)
+        timestamp = parsed[0] && redactor.redact(parsed[0])
+        speaker = redactor.speaker(trim_space(parsed[1]), aliases)
         prefix = [timestamp, "#{speaker}:"].compact.join(' ')
-        body << label[3].to_s << "\n"
+        body << parsed[2] << "\n"
       else
         body << line
       end
     end
     flush_turn.call
     turns.join("\n")
+  end
+
+  def parse_speaker_line(line, allow_named_header: false)
+    if (m = SPEAKER_LINE.match(line)) && m[2].match?(/[[:alpha:]]/)
+      return [m[1], m[2], m[3].to_s]
+    end
+
+    if (m = STANDALONE_SPEAKER_LINE.match(line))
+      return [m[1] || m[3], m[2], '']
+    end
+
+    if allow_named_header && (m = match_named_speaker_header(line))
+      return [m[1] || m[3], m[2], '']
+    end
+
+    nil
+  end
+
+  def match_named_speaker_header(line)
+    m = STANDALONE_NAMED_SPEAKER_LINE.match(line)
+    return nil unless m
+
+    label = trim_space(m[2])
+    return nil if label.length > 40 || label.end_with?('.')
+
+    m
+  end
+
+  def named_speaker_blocks?(lines)
+    blocks = []
+    current = []
+    lines.each do |line|
+      if line.strip.empty?
+        blocks << current unless current.empty?
+        current = []
+      else
+        current << line.chomp
+      end
+    end
+    blocks << current unless current.empty?
+    return false if blocks.length < 2
+
+    blocks.all? { |block| block.length >= 2 && !match_named_speaker_header(block.first).nil? }
   end
 
   def xml_escape(text, redactor, attribute: false)
