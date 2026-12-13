@@ -143,7 +143,9 @@ echo
 echo "3. Set up MacWhisper CLI:"
 echo "   - In MacWhisper → Settings → Advanced, install the Command-Line Tool"
 echo "   - Verify: /usr/local/bin/mw version"
-echo "   - Optional: set MACWHISPER_MODEL to a model ID from '/usr/local/bin/mw models list'"
+echo "   - Download Cohere Transcribe 2 (8-bit) in MacWhisper"
+echo "   - Verify '/usr/local/bin/mw models list' includes cohere-local:cohere-transcribe-2.0-Q8_0"
+echo "   - Optional: set MACWHISPER_MODEL to another model ID, or an empty string to use the app's active model"
 echo
 echo "4. Load the pipeline LaunchAgent to enable scheduled runs:"
 echo "   launchctl bootstrap \"gui/$(id -u)\" \"$HOME/Library/LaunchAgents/${PLIST_NAME}\""
