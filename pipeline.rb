@@ -74,9 +74,11 @@ CAFFEINATE  = '/usr/bin/caffeinate'
 
 # MacWhisper CLI transcription
 MACWHISPER_CLI = ENV.fetch('MACWHISPER_CLI', '/usr/local/bin/mw')
-# Optional per-run model override, e.g. "whisperkit:openai_whisper-small".
-# Leave empty to use the active model/settings from the MacWhisper app.
-MACWHISPER_MODEL = ENV.fetch('MACWHISPER_MODEL', '').strip
+# Per-kind model overrides take precedence over the shared override.
+# Set an override explicitly to an empty string to use MacWhisper's active model.
+MACWHISPER_MODEL = ENV['MACWHISPER_MODEL']
+MACWHISPER_JOURNAL_MODEL = ENV.fetch('MACWHISPER_JOURNAL_MODEL', MACWHISPER_MODEL || 'cohere-local:cohere-transcribe-2.0-Q8_0').strip
+MACWHISPER_DISCUSSION_MODEL = ENV.fetch('MACWHISPER_DISCUSSION_MODEL', MACWHISPER_MODEL || 'parakeet-pro:nvidia_parakeet-v3').strip
 
 # llama.cpp server (OpenAI-compatible API). It is started lazily on the first
 # LLM request, reused for the rest of that pipeline run, and stopped on exit.
@@ -441,12 +443,12 @@ def transcribe_via_macwhisper(input_file, output_dir, is_discussion: false)
   end
 
   kind_label = is_discussion ? 'discussion' : 'journal'
-  cmd = [MACWHISPER_CLI, 'transcribe']
-  cmd << '--speakers' if is_discussion
-  cmd += ['--model', MACWHISPER_MODEL] unless MACWHISPER_MODEL.empty?
+  model = is_discussion ? MACWHISPER_DISCUSSION_MODEL : MACWHISPER_JOURNAL_MODEL
+  cmd = [MACWHISPER_CLI, 'transcribe', is_discussion ? '--speakers' : '--no-speakers']
+  cmd += ['--model', model] unless model.empty?
   cmd << input_file
 
-  model_label = MACWHISPER_MODEL.empty? ? 'active MacWhisper model' : MACWHISPER_MODEL
+  model_label = model.empty? ? 'active MacWhisper model' : model
   log("Transcribing #{kind_label} via MacWhisper CLI (#{model_label}): #{File.basename(input_file)}")
 
   stdout, stderr, status = Open3.capture3(*cmd)

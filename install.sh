@@ -143,7 +143,9 @@ echo
 echo "3. Set up MacWhisper CLI:"
 echo "   - In MacWhisper → Settings → Advanced, install the Command-Line Tool"
 echo "   - Verify: /usr/local/bin/mw version"
-echo "   - Optional: set MACWHISPER_MODEL to a model ID from '/usr/local/bin/mw models list'"
+echo "   - Download Cohere Transcribe 2 (8-bit) for journals and Parakeet v3 for discussions, as needed"
+echo "   - Verify installed model IDs with: /usr/local/bin/mw models list"
+echo "   - To override, set MACWHISPER_JOURNAL_MODEL or MACWHISPER_DISCUSSION_MODEL to an installed model ID"
 echo
 echo "4. Load the pipeline LaunchAgent to enable scheduled runs:"
 echo "   launchctl bootstrap \"gui/$(id -u)\" \"$HOME/Library/LaunchAgents/${PLIST_NAME}\""
