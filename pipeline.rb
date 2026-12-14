@@ -74,9 +74,9 @@ CAFFEINATE  = '/usr/bin/caffeinate'
 
 # MacWhisper CLI transcription
 MACWHISPER_CLI = ENV.fetch('MACWHISPER_CLI', '/usr/local/bin/mw')
-# Default to local Cohere Transcribe 2 (8-bit); override with an ID from `mw models list`.
-# Set explicitly to an empty string to use the MacWhisper app's active model.
-MACWHISPER_MODEL = ENV.fetch('MACWHISPER_MODEL', 'cohere-local:cohere-transcribe-2.0-Q8_0').strip
+# Optional per-run model override, e.g. "whisperkit:openai_whisper-small".
+# Leave empty to use the active model/settings from the MacWhisper app.
+MACWHISPER_MODEL = ENV.fetch('MACWHISPER_MODEL', '').strip
 
 # llama.cpp server (OpenAI-compatible API). It is started lazily on the first
 # LLM request, reused for the rest of that pipeline run, and stopped on exit.

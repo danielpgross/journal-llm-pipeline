@@ -3,7 +3,7 @@
 A fully-local, unattended pipeline for Apple Voice Memos that:
 
 - Copies new `.m4a` recordings from the protected Voice Memos container
-- Transcribes locally with **Cohere Transcribe 2 (8-bit)** via the **MacWhisper CLI** (`mw transcribe`)
+- Transcribes via the **MacWhisper CLI** (`mw transcribe`)
 - Archives audio as Opus (`audio.opus`)
 - Generates a daily Markdown summary + a one-line “themes” tag list via a local LLM (llama.cpp)
 - Maintains a simple `index.md`
@@ -41,7 +41,7 @@ If you want the full design notes, see `plan.md`.
 - **MacWhisper Pro** with the command-line tool installed at `/usr/local/bin/mw`
   - Install it from **MacWhisper → Settings → Advanced → Command-Line Tool**
   - Verify with: `mw version`
-  - Download **Cohere Transcribe 2 (8-bit)** in MacWhisper and verify that `mw models list` shows `cohere-local:cohere-transcribe-2.0-Q8_0`. The pipeline selects it without changing the app's active model.
+  - Optional: choose a default model in MacWhisper, or set `MACWHISPER_MODEL` for this pipeline
 - **Ruby** at: `~/.rubies/ruby-current/bin/ruby`
 - **llama.cpp**, with `llama-server` installed at `/opt/homebrew/bin/llama-server`
   - The pipeline manages the server process and uses its OpenAI-compatible endpoint
@@ -233,7 +233,7 @@ Environment variables:
 | `DISCUSSION_FOLDER_UUIDS` | Comma-separated Voice Memos folder UUIDs to treat as discussions | (empty = no discussions) |
 | `CLOUD_RECORDINGS_DB` | Path to Voice Memos database for folder lookup | `~/Library/Group Containers/group.com.apple.VoiceMemos.shared/CloudRecordings.db` |
 | `MACWHISPER_CLI` | Path to the MacWhisper CLI executable | `/usr/local/bin/mw` |
-| `MACWHISPER_MODEL` | Per-run model ID from `mw models list`; explicitly set to an empty string to use MacWhisper's active model | `cohere-local:cohere-transcribe-2.0-Q8_0` |
+| `MACWHISPER_MODEL` | Optional per-run model override (from `mw models list`); empty uses MacWhisper's active model | (empty) |
 | `LLAMA_SERVER_BIN` | Path to the managed llama.cpp server executable | `/opt/homebrew/bin/llama-server` |
 | `LLAMA_SERVER_HF_MODEL` | Hugging Face model and quantization passed to `-hf` when no local model path is configured | `unsloth/gemma-4-31B-it-GGUF:UD-Q5_K_XL` |
 | `LLAMA_SERVER_MODEL_PATH` | Optional local GGUF file passed to `-m` (takes precedence over `LLAMA_SERVER_HF_MODEL`) | (empty) |
@@ -286,7 +286,7 @@ This file lives outside the repo, so it should not be committed to VCS.
 - **Missing tools**: `install.sh` prints dependency checks; `pipeline.rb` expects:
   - `ffmpeg` at `/opt/homebrew/bin/ffmpeg`
 - **MacWhisper CLI missing**: install it from MacWhisper → Settings → Advanced, or set `MACWHISPER_CLI` to the `mw` path.
-- **Model errors**: verify the default model is installed with `mw models list`, set `MACWHISPER_MODEL` to another installed model ID, or explicitly set `MACWHISPER_MODEL` to an empty string to use MacWhisper's active model.
+- **Model errors**: run `mw models list` and set `MACWHISPER_MODEL` to an installed model ID, or leave it empty to use MacWhisper's active model.
 - **Pipeline says it’s already running**: delete the stale lockfile after confirming nothing is running:  
   `~/Library/Application Support/VoiceNotesPipeline/state/lockfile`
 - **LLM failures**: inspect `pipeline.log` and `llama-server.stderr.log` under `~/Library/Application Support/VoiceNotesPipeline/logs/`.
