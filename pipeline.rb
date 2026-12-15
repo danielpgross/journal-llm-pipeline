@@ -11,6 +11,8 @@ require 'optparse'
 require 'open3'
 require 'securerandom'
 require 'digest'
+require 'tempfile'
+require 'tmpdir'
 
 # LaunchAgents often run with LANG/LC_* unset, which can make Ruby default to
 # US-ASCII and then explode on UTF-8 content (e.g., index.md with smart quotes).
@@ -48,6 +50,9 @@ module RecordingKind
   DISCUSSION = :discussion
 end
 
+# Voice Memos may store Spatial Audio recordings as QuickTime Audio (.qta).
+RECORDING_GLOB = '*.{m4a,qta}'
+
 # Local unprivileged workspace (logs/state/tmp/inbox)
 WORKSPACE_DIR = File.expand_path('~/Library/Application Support/VoiceNotesPipeline')
 INBOX_DIR     = File.join(WORKSPACE_DIR, 'inbox')
@@ -70,6 +75,7 @@ GLOBAL_CONTEXT_FILE = File.join(WORKSPACE_DIR, 'global_context.txt')
 
 # Tools
 FFMPEG      = '/opt/homebrew/bin/ffmpeg'
+FFPROBE     = '/opt/homebrew/bin/ffprobe'
 CAFFEINATE  = '/usr/bin/caffeinate'
 
 # MacWhisper CLI transcription
@@ -475,19 +481,77 @@ def transcribe_via_macwhisper(input_file, output_dir, is_discussion: false)
 end
 
 #######################################
-# AUDIO ARCHIVAL
+# AUDIO PREPARATION AND ARCHIVAL
 #######################################
+
+def select_audio_stream(input_file)
+  basename = File.basename(input_file)
+  stdout, stderr, status = Open3.capture3(
+    FFPROBE, '-v', 'error', '-select_streams', 'a',
+    '-show_entries', 'stream=index,codec_name,codec_tag_string,channels:stream_disposition=default',
+    '-of', 'json', input_file
+  )
+  unless status.success?
+    log_error("Audio probe failed for #{basename}: #{stderr.strip}")
+    return nil
+  end
+
+  streams = JSON.parse(stdout).fetch('streams', [])
+  if streams.any? { |stream| stream['codec_tag_string'] == 'apac' || stream['codec_name'] == 'apple_apac' }
+    # APAC and AAC are alternate versions of the same recording. Downmix the
+    # stereo AAC fallback rather than decoding APAC or combining both tracks.
+    streams = streams.select { |stream| stream['codec_name'] == 'aac' && stream['channels'] == 2 }
+    if streams.empty?
+      log_error("Spatial Audio recording has no stereo AAC fallback: #{basename}")
+      return nil
+    end
+  end
+
+  stream = streams.find { |s| s.dig('disposition', 'default') == 1 } || streams.first
+  log_error("No audio stream found: #{basename}") if stream.nil?
+  stream
+rescue Errno::ENOENT, JSON::ParserError => e
+  log_error("Audio probe failed for #{basename}: #{e.message}")
+  nil
+end
+
+def run_ffmpeg(*args)
+  system(FFMPEG, '-nostdin', '-hide_banner', '-loglevel', 'error', '-y', '-xerror',
+         '-abort_on', 'empty_output', *args, out: File::NULL, err: [ERRORS_LOG, 'a'])
+end
+
+# Share one mono PCM copy between MacWhisper and the Opus encoder. Never modify
+# the original, and remove the temporary WAV even if a later step fails.
+def with_mono_audio(input_file)
+  stream = select_audio_stream(input_file)
+  return false unless stream
+
+  log("Preparing mono audio: #{File.basename(input_file)} (stream #{stream.fetch('index')})")
+  Dir.mktmpdir('mono-', TMP_DIR) do |dir|
+    mono_file = File.join(dir, "#{File.basename(input_file, '.*')}.wav")
+    args = ['-i', input_file, '-map', "0:#{stream.fetch('index')}"]
+    # Average left and right at equal gain to avoid clipping correlated stereo.
+    args += ['-af', 'pan=mono|c0=0.5*c0+0.5*c1'] if stream['channels'] == 2
+    unless run_ffmpeg(*args, '-ac', '1', '-c:a', 'pcm_s16le', mono_file)
+      log_error("Mono audio preparation failed: #{File.basename(input_file)}")
+      next false
+    end
+
+    yield mono_file
+  end
+end
 
 def archive_audio(input_file, output_file)
   log("Archiving audio: #{File.basename(input_file)}")
 
-  ffmpeg_cmd = <<~CMD
-    #{FFMPEG} -y -i "#{input_file}" -c:a libopus -b:a 24k "#{output_file}"
-  CMD
-
-  unless system(ffmpeg_cmd, out: File::NULL, err: [ERRORS_LOG, 'a'])
-    log_error("Audio archival failed: #{File.basename(input_file)}")
-    return false
+  # Publish the archive only after encoding succeeds; existence marks it complete.
+  Tempfile.create(['.audio-', '.opus'], File.dirname(output_file)) do |temp|
+    temp.close
+    unless run_ffmpeg('-i', input_file, '-map', '0:a:0', '-ac', '1', '-c:a', 'libopus', '-b:a', '24k', temp.path)
+      log_error("Audio archival failed: #{File.basename(input_file)}")
+      return false
+    end
+    File.rename(temp.path, output_file)
   end
 
   log("Audio archived: #{File.basename(output_file)}")
@@ -926,27 +990,20 @@ def discussion_summary_dirty?(discussion_dir)
 end
 
 #######################################
-# ENSURE TRANSCRIPT (with fallback audio sources)
+# REBUILD TRANSCRIPT FROM ARCHIVED AUDIO
 #######################################
 
-# Ensure transcript exists, using first available audio source.
-# audio_candidates is an ordered list of paths to try (e.g., [inbox_m4a, archived_opus]).
-# Discussions explicitly enable speaker detection; journals use MacWhisper's app setting.
-# MacWhisper CLI writes the transcript from stdout.
-# Returns true if transcript exists (or was successfully created), false on failure.
-def ensure_transcript(transcript_path, audio_candidates, is_discussion: false)
+def ensure_transcript(transcript_path, audio_source, is_discussion: false)
   return true if File.exist?(transcript_path)
 
-  audio_source = audio_candidates.find { |p| File.exist?(p) }
-
-  if audio_source.nil?
+  unless File.exist?(audio_source)
     log_error("No audio source available for transcript: #{transcript_path}")
     return false
   end
 
-  FileUtils.mkdir_p(File.dirname(transcript_path))
-
-  transcribe_via_macwhisper(audio_source, File.dirname(transcript_path), is_discussion: is_discussion)
+  with_mono_audio(audio_source) do |mono_file|
+    transcribe_via_macwhisper(mono_file, File.dirname(transcript_path), is_discussion: is_discussion)
+  end
 end
 
 #######################################
@@ -987,14 +1044,14 @@ def build_all_derived_artifacts
   discover_journal_days.each do |date_dir|
     date_str = File.basename(date_dir)
 
-    # Ensure transcripts are up-to-date (rebuild from opus if stale)
+    # Rebuild missing transcripts from archived audio
     Dir.glob(File.join(date_dir, 'recordings', '*')).each do |rec_dir|
       next unless File.directory?(rec_dir)
 
       transcript_path = File.join(rec_dir, 'transcript.txt')
       audio_opus_path = File.join(rec_dir, 'audio.opus')
 
-      ensure_transcript(transcript_path, [audio_opus_path])
+      ensure_transcript(transcript_path, audio_opus_path)
 
       # Per-recording journal summary
       if journal_recording_summary_dirty?(rec_dir)
@@ -1019,11 +1076,11 @@ def build_all_derived_artifacts
 
   # Process discussions
   discover_discussions.each do |discussion_dir|
-    # Ensure transcript is up-to-date
+    # Rebuild a missing transcript from archived audio
     transcript_path = File.join(discussion_dir, 'transcript.txt')
     audio_opus_path = File.join(discussion_dir, 'audio.opus')
 
-    ensure_transcript(transcript_path, [audio_opus_path], is_discussion: true)
+    ensure_transcript(transcript_path, audio_opus_path, is_discussion: true)
 
     # Check and rebuild summary if dirty
     if discussion_summary_dirty?(discussion_dir)
@@ -1074,10 +1131,10 @@ def copy_new_recordings
   end
 
   count = 0
-  Dir.glob(File.join(VOICE_MEMOS_DIR, '*.m4a')).each do |memo|
+  Dir.glob(RECORDING_GLOB, base: VOICE_MEMOS_DIR).sort.each do |basename|
+    memo = File.join(VOICE_MEMOS_DIR, basename)
     next unless File.file?(memo)
 
-    basename = File.basename(memo)
     dest = File.join(INBOX_DIR, basename)
 
     date_str = extract_date_from_filename(basename)
@@ -1117,14 +1174,17 @@ def process_recordings
   end
 
   # Process each memo in inbox
-  memos = Dir.glob(File.join(INBOX_DIR, '*.m4a'))
+  memos = Dir.glob(RECORDING_GLOB, base: INBOX_DIR).sort
 
   if memos.empty?
-    log("No .m4a files found in inbox: #{INBOX_DIR}")
+    log("No .m4a or .qta files found in inbox: #{INBOX_DIR}")
     return true
   end
 
-  memos.each do |memo|
+  memos.each do |basename|
+    memo = File.join(INBOX_DIR, basename)
+    next unless File.file?(memo)
+
     date_str = extract_date_from_filename(memo)
     time_str = extract_time_from_filename(memo)
     uuid = extract_uuid_from_filename(memo)
@@ -1152,20 +1212,17 @@ def process_recordings
     # Create output directory
     FileUtils.mkdir_p(output_dir)
 
-    # Transcribe from inbox .m4a (best-quality path)
-    # Use ensure_transcript with inbox .m4a as primary, archived opus as fallback
     transcript_path = File.join(output_dir, 'transcript.txt')
     audio_opus_path = File.join(output_dir, 'audio.opus')
     is_discussion = (kind == RecordingKind::DISCUSSION)
 
-    unless ensure_transcript(transcript_path, [memo, audio_opus_path], is_discussion: is_discussion)
-      next
+    ready = with_mono_audio(memo) do |mono_file|
+      unless File.exist?(transcript_path)
+        next false unless transcribe_via_macwhisper(mono_file, output_dir, is_discussion: is_discussion)
+      end
+      File.exist?(audio_opus_path) || archive_audio(mono_file, audio_opus_path)
     end
-
-    # Archive audio if needed
-    unless File.exist?(audio_opus_path)
-      next unless archive_audio(memo, audio_opus_path)
-    end
+    next unless ready
 
     # Delete inbox copy after successful processing
     FileUtils.rm_f(memo)

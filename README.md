@@ -2,9 +2,10 @@
 
 A fully-local, unattended pipeline for Apple Voice Memos that:
 
-- Copies new `.m4a` recordings from the protected Voice Memos container
+- Copies new `.m4a` and `.qta` recordings from the protected Voice Memos container
+- Converts mono, stereo, and iPhone Spatial Audio recordings to mono before transcription and archival
 - Transcribes locally via the **MacWhisper CLI**: **Cohere Transcribe 2 (8-bit)** for journals and **Parakeet v3** for discussions
-- Archives audio as Opus (`audio.opus`)
+- Archives mono audio as Opus (`audio.opus`)
 - Generates a daily Markdown summary + a one-line “themes” tag list via a local LLM (llama.cpp)
 - Maintains a simple `index.md`
 - Writes outputs directly to iCloud Drive for multi-device access
@@ -24,7 +25,7 @@ If you want the full design notes, see `plan.md`.
 
 - **Voice Memos input (protected)**: `~/Library/Group Containers/group.com.apple.VoiceMemos.shared/Recordings/`
 - **Local workspace**: `~/Library/Application Support/VoiceNotesPipeline/`
-  - `inbox/` (staging; `.m4a` copies land here)
+  - `inbox/` (staging; `.m4a` and `.qta` copies land here)
   - `logs/` (`pipeline.log`, `errors.log`)
   - `state/lockfile` (prevents overlapping runs)
   - `tmp/` (temp audio conversion)
@@ -37,7 +38,7 @@ If you want the full design notes, see `plan.md`.
 - **macOS** (bundle declares minimum 12.0)
 - **Zig** (`zig`) to build the app launcher
 - **Homebrew tools**
-  - `ffmpeg` (`/opt/homebrew/bin/ffmpeg`) — used for audio archival to Opus
+  - `ffmpeg` and `ffprobe` (`brew install ffmpeg`) — used for audio track selection, mono conversion, and Opus archival
 - **MacWhisper Pro** with the command-line tool installed at `/usr/local/bin/mw`
   - Install it from **MacWhisper → Settings → Advanced → Command-Line Tool**
   - Verify with: `mw version`
@@ -147,6 +148,10 @@ Dates are required and must use `YYYY-MM-DD`. The script reads journals only; it
 The output contains optional private context from `~/Library/Application Support/VoiceNotesPipeline/global_context.txt`, when nonempty, followed by `prompts/rollup_analysis_system.txt` and the dated transcripts. It sanitizes UTF-8, removes only a conservative set of unambiguous speech fillers, and collapses transcript whitespace without changing the source files. Writes are atomic, so repeating the same command replaces the default output.
 
 **Treat generated rollups as sensitive:** they can contain both private global context and complete journal transcripts. Because this command runs directly under Ruby, the terminal application invoking it must have permission to read the iCloud VoiceNotes directory; it does not inherit `VoiceNotesPipeline.app`'s TCC permissions.
+
+## Audio formats
+
+For iPhone Spatial Audio, the pipeline uses the [stereo AAC compatibility track](https://developer.apple.com/videos/play/wwdc2025/251/?time=237), not the separate Apple Positional Audio Codec (APAC) track. Stereo is mixed left/right at equal gain. MacWhisper receives a temporary mono WAV, and new archives are saved as mono Opus. Original Voice Memos and existing Opus archives are left unchanged. A Spatial Audio file without a stereo AAC track is left in the inbox and logged as an error.
 
 ## Output format
 
@@ -288,7 +293,7 @@ This file lives outside the repo, so it should not be committed to VCS.
 - **No permission to read Voice Memos**: Full Disk Access must be granted to the installed app bundle at `~/Library/Application Support/VoiceNotesPipeline.app` (not the copy in your repo).
 - **iCloud write fails**: confirm iCloud Drive is enabled and the app has access; check `~/Library/Application Support/VoiceNotesPipeline/logs/errors.log`.
 - **Missing tools**: `install.sh` prints dependency checks; `pipeline.rb` expects:
-  - `ffmpeg` at `/opt/homebrew/bin/ffmpeg`
+  - `ffmpeg` and `ffprobe` at `/opt/homebrew/bin/ffmpeg` and `/opt/homebrew/bin/ffprobe`
 - **MacWhisper CLI missing**: install it from MacWhisper → Settings → Advanced, or set `MACWHISPER_CLI` to the `mw` path.
 - **Model errors**: run `mw models list` to verify the required models are installed. If a discussion fails because its model does not support speaker detection, set `MACWHISPER_DISCUSSION_MODEL` to a compatible model such as Parakeet v3.
 - **Pipeline says it’s already running**: delete the stale lockfile after confirming nothing is running:  

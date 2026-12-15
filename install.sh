@@ -108,8 +108,8 @@ echo "   Done."
 echo "5. Checking dependencies..."
 missing=()
 
-if [[ ! -x "/opt/homebrew/bin/ffmpeg" ]]; then
-    missing+=("ffmpeg (brew install ffmpeg)")
+if [[ ! -x "/opt/homebrew/bin/ffmpeg" || ! -x "/opt/homebrew/bin/ffprobe" ]]; then
+    missing+=("ffmpeg and ffprobe (brew install ffmpeg)")
 fi
 
 if [[ ! -x "/usr/local/bin/mw" ]]; then
