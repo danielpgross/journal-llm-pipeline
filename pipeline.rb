@@ -545,7 +545,8 @@ def archive_audio(input_file, output_file)
   log("Archiving audio: #{File.basename(input_file)}")
 
   # Publish the archive only after encoding succeeds; existence marks it complete.
-  Tempfile.create(['.audio-', '.opus'], File.dirname(output_file)) do |temp|
+  # Avoid a dot-prefixed staging name: Finder can keep the renamed archive hidden.
+  Tempfile.create(['audio-in-progress-', '.opus'], File.dirname(output_file)) do |temp|
     temp.close
     unless run_ffmpeg('-i', input_file, '-map', '0:a:0', '-ac', '1', '-c:a', 'libopus', '-b:a', '24k', temp.path)
       log_error("Audio archival failed: #{File.basename(input_file)}")
@@ -554,7 +555,7 @@ def archive_audio(input_file, output_file)
     File.rename(temp.path, output_file)
   end
 
-  log("Audio archived: #{File.basename(output_file)}")
+  log("Audio archived: #{output_file}")
   true
 end
 
