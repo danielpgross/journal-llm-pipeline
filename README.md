@@ -1,6 +1,8 @@
 # Voice Notes Pipeline
 
-<img src="assets/logo.webp" align="right" width="22%" alt="A smiling cassette recorder writing in a journal">
+<p align="center">
+  <img src="assets/logo.webp" width="80%" alt="A smiling cassette recorder writing in a journal">
+</p>
 
 Record a journal entry in Apple Voice Memos on your iPhone or Mac and move it to your journal folder. On the next run, the pipeline saves a transcript, a Markdown summary, and a compressed audio copy to **iCloud Drive → VoiceNotes**. The original memo stays untouched.
 
