@@ -91,7 +91,7 @@ By default, this saves journal transcripts and analysis instructions in `corpus_
 
 ## How this project was written
 
-[VisiData AI Level 8: Bots planned, human approved](https://www.visidata.org/blog/2026/ai/#level-8%3A-bots-planned%2C-human-approved). GPT models from 5.6 onward (sol and Astra) did most of the planning and coding, with a little help from Gemini-4-neon.
+[VisiData AI Level 8: Bots planned, human approved](https://www.visidata.org/blog/2026/ai/#level-8%3A-bots-planned%2C-human-approved). GPT models from 5.6 onward (sol and Astra) did most of the planning and coding via [Pi harness](https://pi.dev/), with a little help from Gemini-4-neon. 
 
 ## License
 
