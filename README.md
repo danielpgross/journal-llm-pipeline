@@ -4,6 +4,8 @@ Record a journal entry in Apple Voice Memos on your iPhone or Mac and move it to
 
 **Processing runs on your Mac.** [The Ruby pipeline](pipeline.rb) uses FFmpeg to convert `.m4a` and `.qta` recordings to mono, MacWhisper to transcribe the audio, and a local language model via llama.cpp to summarize the transcript.
 
+For examples of journal entries and their summaries, see [How I automated my LLM-assisted journaling workflow](https://dgross.ca/blog/journaling-pipeline).
+
 ## What you get
 
 Each recording gets a folder containing `audio.opus`, `transcript.txt`, and `summary.md`.
@@ -22,18 +24,13 @@ For journals, the pipeline also extracts themes from each day's summaries. See `
 The defaults target an Apple silicon Mac with 32 GB of memory. Before writing the first summary, llama.cpp downloads [Gemma 4 31B](https://huggingface.co/unsloth/gemma-4-31B-it-GGUF) (`UD-Q5_K_XL`, about 22 GB). To use an existing model instead, set `LLAMA_SERVER_MODEL_PATH` to its `.gguf` file.
 
 1. Enable iCloud Drive. For iPhone recordings, enable Voice Memos sync in iCloud on both devices.
-2. Install the Xcode Command Line Tools, [Zig](https://ziglang.org/download/), and Ruby. The launcher expects `~/.rubies/ruby-current/bin/ruby`; `ruby-current` can be a symlink to your Ruby installation.
+2. Install the Xcode Command Line Tools, [Zig](https://ziglang.org/download/) (tested with 0.15.1), and Ruby. The launcher expects `~/.rubies/ruby-current/bin/ruby`; `ruby-current` can be a symlink to your Ruby installation.
 3. Run `brew install ffmpeg llama.cpp` using Homebrew under `/opt/homebrew`.
 4. In **MacWhisper Pro → Settings → Advanced**, install the command-line tool (`/usr/local/bin/mw`). Download **Cohere Transcribe 2 (8-bit)** for journals and **Parakeet v3** for discussions as needed. Verify with `mw models list`.
-5. Run `./install.sh` from the repository root to build and sign the Mac app. Keep the checkout in place: the app runs the Ruby code from here.
+5. Run `./install.sh` from the repository root to build and sign the Mac app. Keep the checkout in place.
 6. In **System Settings → Privacy & Security → Full Disk Access**, add the installed app, `~/Library/Application Support/VoiceNotesPipeline.app`, so it can read Voice Memos. Allow iCloud Drive access when prompted.
 
-<details>
-<summary>Zig reports <code>undefined symbol: _abort</code></summary>
-
-Zig 0.15.1 can fail to link with the macOS 26.5 and 27.3 SDKs. If you have the 13.1 SDK, add `--sysroot /Library/Developer/CommandLineTools/SDKs/MacOSX13.1.sdk` after `zig build-exe` in [install.sh](install.sh) and retry.
-
-</details>
+> **Security:** The app runs Ruby code directly from this checkout with Full Disk Access. Changes take effect on the next run, including scheduled runs, without reinstalling. Review updates before pulling them and use a separate checkout for untrusted branches.
 
 ## Run once
 

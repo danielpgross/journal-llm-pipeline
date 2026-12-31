@@ -22,6 +22,11 @@ if ! command -v zig >/dev/null 2>&1; then
     exit 1
 fi
 
+if ! xcrun --find clang >/dev/null 2>&1; then
+    echo "   ERROR: Apple Clang not found (install the Xcode Command Line Tools with xcode-select --install)"
+    exit 1
+fi
+
 if [[ ! -x "${HOME}/.rubies/ruby-current/bin/ruby" ]]; then
     echo "   ERROR: expected ruby at ${HOME}/.rubies/ruby-current/bin/ruby (symlink to current ruby)"
     exit 1
@@ -34,12 +39,14 @@ trap 'rm -rf "$BUILD_ROOT"' EXIT
 APP_BUILD_PATH="${BUILD_ROOT}/${APP_NAME}"
 cp -R "${SCRIPT_DIR}/${APP_NAME}" "${APP_BUILD_PATH}"
 
-# Compile the Zig launcher into the app bundle executable path.
+# Let Apple's linker resolve libSystem from the active SDK. Zig 0.15's
+# linker misses symbols in recent macOS SDKs on Apple silicon.
+LAUNCHER_OBJ="${BUILD_ROOT}/launcher.o"
 LAUNCHER_OUT="${APP_BUILD_PATH}/Contents/MacOS/VoiceNotesPipeline"
-zig build-exe "${SCRIPT_DIR}/zig/voicenotes_launcher.zig" \
+zig build-obj "${SCRIPT_DIR}/zig/voicenotes_launcher.zig" \
     -O ReleaseSafe \
-    -femit-bin="${LAUNCHER_OUT}"
-chmod +x "${LAUNCHER_OUT}"
+    -femit-bin="${LAUNCHER_OBJ}"
+xcrun clang "${LAUNCHER_OBJ}" -o "${LAUNCHER_OUT}"
 
 # Ad-hoc sign (-) so the bundle has a stable code signature for TCC.
 # --deep is used since the bundle contains scripts/binaries.
@@ -137,6 +144,8 @@ echo
 echo "1. Grant Full Disk Access to the app bundle:"
 echo "   System Settings → Privacy & Security → Full Disk Access"
 echo "   → Add ${HOME}/Library/Application Support/VoiceNotesPipeline.app"
+echo "   The app runs Ruby code from ${SCRIPT_DIR} with Full Disk Access."
+echo "   Review changes before the next manual or scheduled run."
 echo
 echo "2. Grant iCloud Drive access (should be automatic after first run)"
 echo

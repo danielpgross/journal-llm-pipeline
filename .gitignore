@@ -1,3 +1,32 @@
-VoiceNotesPipeline.app/Contents/_CodeSignature
+VoiceNotesPipeline.app/Contents/_CodeSignature/
 .DS_Store
-**/.DS_Store
+Screenshot *.png
+
+# Private recordings and journal entries
+VoiceNotes/
+journals/
+discussions/
+CloudRecordings.db*
+*.m4a
+*.qta
+*.wav
+*.opus
+*.mp3
+transcript.txt
+summary.md
+themes.txt
+
+# Rollups and analysis exports
+JournalAnalysis/
+snapshots/
+rollups/
+reports/
+*rollup*.md
+corpus_prompt.md
+manifest.json
+
+# Local context and logs
+global_context.txt
+sensitive_words.txt
+logs/
+*.log
