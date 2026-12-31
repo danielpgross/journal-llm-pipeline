@@ -1,6 +1,7 @@
 VoiceNotesPipeline.app/Contents/_CodeSignature/
 .DS_Store
 Screenshot *.png
+/assets/logo-source.png
 
 # Private recordings and journal entries
 VoiceNotes/

@@ -1,5 +1,7 @@
 # Voice Notes Pipeline
 
+<img src="assets/logo.webp" align="right" width="22%" alt="A smiling cassette recorder writing in a journal">
+
 Record a journal entry in Apple Voice Memos on your iPhone or Mac and move it to your journal folder. On the next run, the pipeline saves a transcript, a Markdown summary, and a compressed audio copy to **iCloud Drive → VoiceNotes**. The original memo stays untouched.
 
 **Processing runs on your Mac.** [The Ruby pipeline](pipeline.rb) uses FFmpeg to convert `.m4a` and `.qta` recordings to mono, MacWhisper to transcribe the audio, and a local language model via llama.cpp to summarize the transcript.
